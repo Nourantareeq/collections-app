@@ -1,3 +1,5 @@
+
+
 # -*- coding: utf-8 -*-
 """
 ربط النشاط بالمكالمات - نسخة المطابقة اليومية (v2 rules)
@@ -970,7 +972,7 @@ def main():
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
         st.subheader("جدول الفترات (مجمع اليوم / الفترة الأولى / الفترة الثانية)")
-        day_list = sorted(pd.to_datetime(act_raw["Created on"]).dt.date.unique())
+        day_list = sorted(pd.to_datetime(act_raw["Created on"], errors="coerce").dropna().dt.date.unique())
         pick_day = st.selectbox("اليوم", ["كل الأيام"] + [str(d) for d in day_list])
         sel = None if pick_day == "كل الأيام" else {d for d in day_list if str(d) == pick_day}
         with st.spinner("جاري بناء الجدول..."):
