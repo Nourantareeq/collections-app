@@ -17,10 +17,10 @@
 """
 import io
 import re
+from pathlib import Path
 import pandas as pd
 
 # ---------- أسماء الأعمدة المضافة (مطابقة لملف activity_23days_v2) ----------
-COL_STATUS = "حالة الاتصال"
 COL_ATT = "عدد محاولات الاتصال (صادر)"
 COL_ANS = "عدد المكالمات المردود عليها"
 COL_UNANS = "عدد غير المردود عليها"
@@ -29,8 +29,11 @@ COL_MAX = "أطول مكالمة"
 COL_INB = "مكالمات واردة من العميل"
 COL_ACTUAL = "مكالمة فعلية؟"
 COL_ATTEMPT = "محاولة اتصال؟"
-ADDED_COLS = [COL_STATUS, COL_ATT, COL_ANS, COL_UNANS, COL_TOT, COL_MAX,
-              COL_INB, COL_ACTUAL, COL_ATTEMPT]
+COL_SUCCESS = "المكالمات الناجحة"
+COL_REPLY = "حالة الرد"
+COL_NOATT = "افادات بدون محاولة اتصال"
+ADDED_COLS = [COL_ATT, COL_ANS, COL_UNANS, COL_TOT, COL_MAX,
+              COL_INB, COL_ACTUAL, COL_ATTEMPT, COL_SUCCESS, COL_REPLY, COL_NOATT]
 
 SCRIPT_NOTE = "Call Script auto-call"
 NOROUTE_NOTE = "No route to destination - no Dialed pattern, clean number used"
@@ -188,8 +191,6 @@ def enrich_activity(act, agg):
                   how="left")
     for c in ["att", "ans", "unans", "tot", "mx", "inb", "inans"]:
         m[c] = m[c].fillna(0).astype(int)
-    m[COL_STATUS] = ["تم الرد" if a > 0 else ("محاولة اتصال - لم يرد" if t > 0
-                     else "لا يوجد اتصال") for a, t in zip(m["ans"], m["att"])]
     m[COL_ATT] = m["att"]
     m[COL_ANS] = m["ans"]
     m[COL_UNANS] = m["unans"]
@@ -200,6 +201,14 @@ def enrich_activity(act, agg):
                      for a, ia in zip(m["ans"], m["inans"])]
     m[COL_ATTEMPT] = ["فيه محاولة اتصال" if (t > 0 or i > 0) else "لا يوجد محاولة"
                       for t, i in zip(m["att"], m["inb"])]
+    # المكالمات الناجحة: تُترك فارغة (تعبئها نوران يدوياً)
+    m[COL_SUCCESS] = None
+    # حالة الرد: أي مكالمة مردود عليها (صادر أو وارد) = تم الرد
+    m[COL_REPLY] = ["تم الرد" if (a > 0 or ia > 0)
+                    else ("لم يتم الرد" if (t > 0 or i > 0) else "لا توجد محاولة")
+                    for a, ia, t, i in zip(m["ans"], m["inans"], m["att"], m["inb"])]
+    m[COL_NOATT] = ["بدون محاولة اتصال" if (t == 0 and i == 0) else "فيه محاولة"
+                    for t, i in zip(m["att"], m["inb"])]
     m = m.drop(columns=["_date", "_client", "client", "date",
                         "att", "ans", "unans", "tot", "mx", "inb", "inans"])
     return m
@@ -248,35 +257,23 @@ def process(activity_file, map_file, calls_file, calls_filename=""):
 
 # ---------- بناء ملف الإكسل الناتج ----------
 def build_output_workbook(enriched, cleaned, missing):
-    """يبني الملف من الصفر بسرعة (مثل ملف v2 نفسه): Sheet1 = النشاط +
-    الأعمدة التسعة، ورقة المكالمات بعد التنظيف (غير المطابق أصفر)، وورقة
-    العملاء بدون أرقام."""
+    """يبني ملف النشاط وورقة العملاء بدون أرقام، دون تصدير المكالمات المنظفة."""
     out = io.BytesIO()
     with pd.ExcelWriter(out, engine="xlsxwriter") as writer:
         enriched.to_excel(writer, sheet_name="Sheet1", index=False)
         book = writer.book
         bold = book.add_format({"bold": True})
-        yl = book.add_format({"bg_color": "#FFFF00"})
         wsen = writer.sheets["Sheet1"]
         for i, h in enumerate(enriched.columns):
             wsen.write(0, i, h, bold)
             wsen.set_column(i, i, 22)
 
-        ws = book.add_worksheet("المكالمات بعد التنظيف")
-        heads = ["Call Time", "Direction", "Status", "Talking", "Ringing",
-                 "Extension", "Phone (9 digits)", "Debtor(s)", "Note"]
-        for i, h in enumerate(heads):
-            ws.write(0, i, h, bold)
-        ws.set_column(0, 8, 20)
-        r = 1
-        for row in cleaned.itertuples(index=False):
-            vals = ["" if pd.isna(v) else str(v) for v in (
-                row[0], row[1], row[2], row[3], row[4], row[5], row[6],
-                row[7], row[8])]
-            fill = yl if not row[7] else None
-            for i, v in enumerate(vals):
-                ws.write(r, i, v, fill)
-            r += 1
+        summ = build_collector_summary(enriched)
+        summ.to_excel(writer, sheet_name="مجمع المحصلين", index=False)
+        wss = writer.sheets["مجمع المحصلين"]
+        for i, h in enumerate(summ.columns):
+            wss.write(0, i, h, bold)
+            wss.set_column(i, i, 34 if i == 0 else 20)
 
         if len(missing):
             missing.to_excel(writer, sheet_name="عملاء بدون أرقام في الشيت",
@@ -312,11 +309,12 @@ def attribute_calls(cleaned, act):
     a["_client"] = a["Debtor"].map(client_id)
     a["_ts"] = pd.to_datetime(a["Created on"])
     a = a.sort_values("_ts")
-    # لكل (عميل، يوم): المحصّل الأول + هل فيه أكثر من محصّل
-    grp = a.groupby(["_client", "_date"])[COLLECTOR_COL]
-    first = grp.first()
-    nuniq = grp.nunique()
-    owner = pd.DataFrame({"collector": first, "n_collectors": nuniq}).reset_index()
+    # لكل (عميل، يوم): كل محصّل كتب عند العميل افادة يُحسب له العميل
+    # (بدون مشاركة بين المحصّلين: المكالمة تُنسب لصاحب الافادة لا لمن اتصل)
+    owner = a.drop_duplicates(["_client", "_date", COLLECTOR_COL])[
+        ["_client", "_date", COLLECTOR_COL]].rename(
+        columns={COLLECTOR_COL: "collector"}).reset_index(drop=True)
+    owner["n_collectors"] = owner.groupby(["_client", "_date"])["collector"].transform("nunique")
 
     out = cleaned[cleaned["kind"].isin(["out", "script"])].copy()
     out["call_id"] = out.index
@@ -343,7 +341,7 @@ def attribute_calls(cleaned, act):
         "script_attributed": int(matched.loc[matched["kind"] == "script", "call_id"].nunique()),
         "calls_to_multi_collector_client_day": int(
             matched.loc[matched["n_collectors"] > 1, "call_id"].nunique()),
-        "client_days_multi_collector": int((owner["n_collectors"] > 1).sum()),
+        "client_days_multi_collector": int((owner.drop_duplicates(["_client", "_date"])["n_collectors"] > 1).sum()),
         "script_calls": int((cleaned["kind"] == "script").sum()),
         "script_ring_secs": int(cleaned.loc[cleaned["kind"] == "script",
                                             "Ringing"].map(ring_secs).sum()),
@@ -370,12 +368,47 @@ def collector_performance(cleaned, act, num2clients):
     # كل عميل-يوم يُنسب لكل محصّل عنده صف (للعدّ في "بدون أرقام")
     act_cd = a.drop_duplicates(["client", "date", COLLECTOR_COL])
 
-    # لكل (مكالمة، محصّل): صف واحد للمحاولات/الوقت
-    calls1 = matched.drop_duplicates(["call_id", "collector"])
+    # الصادر + الوارد: كل مكالمة تُنسب للمحصّل صاحب الافادة (مرة لكل محصّل).
+    calls_out = matched.drop_duplicates(["call_id", "collector"])[
+        ["call_id", "collector", "date", "answered", "ring", "talk"]].copy()
+    inbound = cleaned[cleaned["kind"].isin(["in", "inq"])].copy()
+    inbound["call_id"] = inbound.index
+    if len(inbound):
+        inbound["debtors_l"] = inbound["Debtor(s)"].str.split(",")
+        inbound = inbound.explode("debtors_l").rename(columns={"debtors_l": "client"})
+        inbound = inbound[inbound["client"].notna() & (inbound["client"] != "")]
+        inbound = inbound.merge(
+            owner.rename(columns={"_client": "client", "_date": "date"}),
+            on=["client", "date"], how="inner")
+        inbound["ans"] = (inbound["Status"] == "Answered") & (inbound["talk"] > 0) & (inbound["kind"] == "in")
+        in_calls = inbound.drop_duplicates(["call_id", "collector"]).copy()
+        # الوقت من رجل الوارد الفعلي فقط (لتفادي تكرار رجل الطابور)
+        in_calls["ring"] = [ring_secs(r) if k == "in" else 0
+                            for r, k in zip(in_calls["Ringing"], in_calls["kind"])]
+        in_calls["talk"] = [t if k == "in" else 0
+                            for t, k in zip(in_calls["talk"], in_calls["kind"])]
+        in_calls = in_calls.rename(columns={"ans": "answered"})[
+            ["call_id", "collector", "date", "answered", "ring", "talk"]]
+        in_calls["call_id"] = in_calls["call_id"].astype(str) + "_in"
+    else:
+        in_calls = calls_out.iloc[0:0]
+    calls_out["call_id"] = calls_out["call_id"].astype(str)
+    calls1 = pd.concat([calls_out, in_calls], ignore_index=True)
+    calls1["answered"] = calls1["answered"].astype(bool)
     calls1 = calls1.assign(total=calls1["ring"] + calls1["talk"])
-    # للعملاء: ردّ على العميل في اليوم لو في أي مكالمة صادرة Answered
-    cd = matched.groupby(["collector", "date", "client"]).agg(
+
+    # للعملاء: اتصال بأي اتجاه يُحسب. الردّ = صادر مجاب أو وارد مجاب
+    # بمدة تحدث فعلية، ويُنسب للمحصّل صاحب الافادة.
+    cd_out = matched.groupby(["collector", "date", "client"]).agg(
         ans=("answered", "any")).reset_index()
+    if len(inbound):
+        cd_in = inbound.groupby(["collector", "date", "client"]).agg(
+            ans=("ans", "any")).reset_index()
+        cd = pd.concat([cd_out, cd_in], ignore_index=True).groupby(
+            ["collector", "date", "client"], as_index=False).agg(
+                ans=("ans", "any"))
+    else:
+        cd = cd_out
 
     def build(keys):
         g = calls1.groupby(keys).agg(
@@ -408,10 +441,25 @@ def collector_performance(cleaned, act, num2clients):
         clients_in_activity=("client", "nunique"),
         clients_no_numbers=("no_num", "sum")).reset_index().rename(
         columns={COLLECTOR_COL: "collector"})
+
+    attempted_clients = {
+        collector: set(group["client"].astype(str))
+        for collector, group in cd.groupby("collector")
+    }
+    activity_clients = {
+        collector: set(group["client"].astype(str))
+        for collector, group in act_cd.groupby(COLLECTOR_COL)
+    }
+    no_attempt_counts = {
+        collector: len(clients - attempted_clients.get(collector, set()))
+        for collector, clients in activity_clients.items()
+    }
+
     days = daily[daily["attempts"].fillna(0) > 0].groupby("collector")["date"].nunique()
     total = nnt.merge(tot, on="collector", how="outer").merge(
         ct, on="collector", how="outer")
     total["active_days"] = total["collector"].map(days).fillna(0).astype(int)
+    total["clients_no_attempt"] = total["collector"].map(no_attempt_counts).fillna(0).astype(int)
 
     for df in (daily, total):
         for col in ["attempts", "answered", "unanswered", "ring", "talk", "total",
@@ -427,6 +475,7 @@ def collector_performance(cleaned, act, num2clients):
         for t, d in zip(total["total"], total["active_days"])]
     daily = daily.sort_values(["collector", "date"]).reset_index(drop=True)
     total = total.sort_values("total", ascending=False).reset_index(drop=True)
+    info["cd"] = cd
     return daily, total, info
 
 
@@ -439,6 +488,7 @@ AR = {
     "clients_no_numbers": "عملاء بدون أرقام تواصل", "activity_rows": "صفوف النشاط",
     "active_days": "أيام العمل", "avg_total_per_day_hms": "متوسط الوقت الكلي/يوم",
     "clients_in_activity": "عملاء في النشاط",
+    "clients_no_attempt": "عملاء في النشاط بدون محاولة اتصال",
 }
 DAILY_COLS = ["collector", "date", "total_hms", "ring_hms", "talk_hms", "attempts",
               "answered", "unanswered", "clients_contacted", "clients_answered",
@@ -446,7 +496,7 @@ DAILY_COLS = ["collector", "date", "total_hms", "ring_hms", "talk_hms", "attempt
 TOTAL_COLS = ["collector", "active_days", "total_hms", "avg_total_per_day_hms",
               "ring_hms", "talk_hms", "attempts", "answered", "unanswered",
               "clients_contacted", "clients_answered", "clients_not_answered",
-              "clients_in_activity", "clients_no_numbers"]
+              "clients_in_activity", "clients_no_attempt", "clients_no_numbers"]
 
 
 def short_name(n):
@@ -454,12 +504,11 @@ def short_name(n):
 
 
 def build_collectors_workbook(daily, total, info):
-    """ملف إكسل منسّق للمشاركة: ملخص الفترة + يوم بيوم + ملاحظات التغطية."""
+    """ملف إكسل منسّق للمشاركة: ملخص الفترة + يوم بيوم."""
     out = io.BytesIO()
     d = daily.copy()
     t = total.copy()
-    d["collector"] = d["collector"].map(short_name)
-    t["collector"] = t["collector"].map(short_name)
+    # الأسماء زي ما هي في النشاط بالظبط (للـ VLOOKUP)
     d["date"] = d["date"].astype(str)
     with pd.ExcelWriter(out, engine="xlsxwriter") as w:
         wb = w.book
@@ -486,47 +535,265 @@ def build_collectors_workbook(daily, total, info):
                     f = name if i == 0 else (key if "الوقت الكلي" in out_df.columns[i] else cell)
                     ws.write(r, i, v, f)
             ws.autofilter(0, 0, len(out_df), len(out_df.columns) - 1)
-        ws = wb.add_worksheet("ملاحظات التغطية")
-        ws.right_to_left()
-        ws.set_column(0, 0, 70)
-        ws.set_column(1, 1, 14)
-        notes = [
-            ("مكالمات صادرة (بدون Call Script)", info["out_calls"]),
-            ("منسوبة لمحصّل", info["out_attributed"]),
-            ("بدون عميل مطابق في ملف الأرقام", info["out_no_client"]),
-            ("العميل بلا صف نشاط في نفس اليوم (غير منسوبة)", info["out_client_no_activity_that_day"]),
-            ("عميل-يوم له أكثر من محصّل", info["client_days_multi_collector"]),
-            ("مكالمات Call Script الآلية", info["script_calls"]),
-            ("منها منسوبة للمحصّل صاحب العميل (محاولات)", info["script_attributed"]),
-        ]
-        ws.write(0, 0, "البند", hdr); ws.write(0, 1, "العدد", hdr)
-        for i, (k, v) in enumerate(notes, start=1):
-            ws.write(i, 0, k, name); ws.write(i, 1, int(v), cell)
-        ws.write(len(notes) + 2, 0,
-                 "الوقت الكلي = وقت الرنين + وقت المكالمة لكل المكالمات الصادرة، "
-                 "حتى التي لم يُرد عليها.")
+    return out.getvalue()
+
+
+
+# ======================================================================
+# مجمع المحصّلين + جدول الفترات (قالب الفترة الأولى / الثانية)
+# ======================================================================
+COVER_DENOM = 150      # نسبة التغطية = عملاء التواصل الفعلي ÷ 150
+SUCCESS_DENOM = 70     # نسبة الناجحة = الناجحة ÷ 70
+BREAK_MIN = 45         # البريك المخصوم من الوقت المهدر
+GAP_FREE_MIN = 7       # كل فجوة بين متابعتين تُخصم منها 7 دقائق
+PERIOD_SPLIT_HOUR = 13  # قبل 1:00 م = الفترة الأولى، من 1:00 = الثانية
+AR_DAYS = ["الاثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت", "الأحد"]
+
+
+def build_collector_summary(enriched):
+    """مجمع لكل محصّل (الاسم زي ما هو في النشاط): الافادات، العملاء،
+    الناجحة (فارغة)، ردّوا، لم يردّوا، بدون محاولة. العميل يُحسب مرة لكل محصّل."""
+    e = enriched.copy()
+    e["_client"] = e["Debtor"].map(client_id)
+    e["_att"] = e[COL_ATTEMPT] == "فيه محاولة اتصال"
+    e["_ans"] = e[COL_REPLY] == "تم الرد"
+    e["_noatt_row"] = e[COL_NOATT] == "بدون محاولة اتصال"
+    rows = []
+    for name, g in e.groupby(COLLECTOR_COL, sort=True):
+        cl = g.groupby("_client").agg(att=("_att", "any"), ans=("_ans", "any"))
+        rows.append({
+            "اسم المحصل": name,
+            "عدد الافادات": len(g),
+            "عدد العملاء": len(cl),
+            "المكالمات الناجحة": None,
+            "عملاء ردّوا": int(cl["ans"].sum()),
+            "عملاء لم يردّوا": int((cl["att"] & ~cl["ans"]).sum()),
+            "عملاء بدون محاولة": int((~cl["att"]).sum()),
+            "افادات بدون محاولة اتصال": int(g["_noatt_row"].sum()),
+        })
+    df = pd.DataFrame(rows)
+    if len(df):
+        tot = {"اسم المحصل": "Grand Total"}
+        for c in df.columns[1:]:
+            tot[c] = None if c == "المكالمات الناجحة" else int(df[c].sum())
+        df = pd.concat([df, pd.DataFrame([tot])], ignore_index=True)
+    return df
+
+
+def _wasted_minutes(times):
+    """الوقت المهدر ليوم واحد لمحصّل: لكل فجوة بين متابعتين نخصم 7 دقائق
+    (لا تقل عن صفر)، نجمع، ثم نخصم البريك 45 دقيقة (لا يقل عن صفر)."""
+    ts = sorted(times)
+    tot = 0.0
+    for a, b in zip(ts, ts[1:]):
+        tot += max((b - a).total_seconds() / 60.0 - GAP_FREE_MIN, 0)
+    return max(round(tot - BREAK_MIN, 10), 0)
+
+
+def _min_to_hm(m):
+    m = int(round(m))
+    return "%d:%02d" % (m // 60, m % 60)
+
+
+def period_table_data(cleaned, act, num2clients):
+    """يرجع dict: day -> DataFrame (صف لكل محصّل) بكل أعمدة جدول اليوم والفترتين."""
+    daily, total, info = collector_performance(cleaned, act, num2clients)
+    a = act.copy()
+    a["_ts"] = pd.to_datetime(a["Created on"])
+    a["date"] = a["_ts"].dt.date
+    a["client"] = a["Debtor"].map(client_id)
+    a["collector"] = a[COLLECTOR_COL]
+    a["period"] = (a["_ts"].dt.hour >= PERIOD_SPLIT_HOUR).map({False: 1, True: 2})
+    dd = daily.set_index(["collector", "date"])
+    out = {}
+    for day, gd in a.groupby("date"):
+        rows = []
+        for coll, g in gd.groupby("collector", sort=True):
+            p1 = g[g["period"] == 1]["client"].nunique()
+            p2 = g[g["period"] == 2]["client"].nunique()
+            first, last = g["_ts"].min(), g["_ts"].max()
+            work_h = (last - first).total_seconds() / 3600.0
+            key = (coll, day)
+            d = dd.loc[key] if key in dd.index else None
+
+            def v(col):
+                return int(d[col]) if d is not None and pd.notna(d[col]) else 0
+            wasted = _wasted_minutes(g["_ts"].tolist())
+            rows.append({
+                "collector": coll, "p1": p1, "p2": p2,
+                "attempts": v("attempts"), "contacted": v("clients_contacted"),
+                "answered": v("clients_answered"),
+                "talk": v("talk"), "total": v("total"),
+                "first": first, "last": last,
+                "work_secs": int((last - first).total_seconds()),
+                "wasted_min": wasted,
+                "waste_rate": (wasted / (work_h * 60.0)) if work_h > 0 else 0.0,
+            })
+        df = pd.DataFrame(rows)
+        # افادات بدون محاولة اتصال لكل محصّل في اليوم
+        out[day] = df
+    return out
+
+
+def build_periods_workbook(cleaned, act, num2clients, enriched, days=None):
+    """ملف Excel بشيت لكل يوم بنفس شكل قالب (مجمع اليوم / الفترة الأولى /
+    الفترة الثانية). المكالمات الناجحة تُترك فارغة."""
+    data = period_table_data(cleaned, act, num2clients)
+    e = enriched.copy()
+    e["_date"] = pd.to_datetime(e["Created on"]).dt.date
+    e["_noatt_row"] = e[COL_NOATT] == "بدون محاولة اتصال"
+    noatt = e.groupby([COLLECTOR_COL, "_date"])["_noatt_row"].sum()
+    out = io.BytesIO()
+    with pd.ExcelWriter(out, engine="xlsxwriter") as w:
+        wb = w.book
+        title = wb.add_format({"bold": True, "font_size": 13, "font_color": "#4F008C",
+                               "align": "right"})
+        hdr = wb.add_format({"bold": True, "bg_color": "#4F008C", "font_color": "white",
+                             "align": "center", "valign": "vcenter", "text_wrap": True,
+                             "border": 1})
+        cell = wb.add_format({"align": "center", "border": 1})
+        name = wb.add_format({"align": "right", "border": 1})
+        pct = wb.add_format({"align": "center", "border": 1, "num_format": "0.0%"})
+        tfmt = wb.add_format({"align": "center", "border": 1, "num_format": "[h]:mm:ss"})
+        dtf = wb.add_format({"align": "center", "border": 1, "num_format": "yyyy-mm-dd hh:mm:ss"})
+        gt_c = wb.add_format({"align": "center", "border": 1, "bold": True, "bg_color": "#F3EAFB"})
+        gt_n = wb.add_format({"align": "right", "border": 1, "bold": True, "bg_color": "#F3EAFB"})
+        gt_p = wb.add_format({"align": "center", "border": 1, "bold": True, "bg_color": "#F3EAFB", "num_format": "0.0%"})
+        gt_t = wb.add_format({"align": "center", "border": 1, "bold": True, "bg_color": "#F3EAFB", "num_format": "[h]:mm:ss"})
+
+        for day in sorted(data):
+            if days and day not in days:
+                continue
+            df = data[day]
+            sname = "جدول %d-%d" % (day.day, day.month)
+            ws = wb.add_worksheet(sname)
+            w.sheets[sname] = ws
+            ws.right_to_left()
+            ws.set_row(2, 48)
+            ws.set_column(0, 0, 4)
+            ws.set_column(1, 1, 34)
+            ws.set_column(2, 15, 13)
+            ws.set_column(19, 19, 34)
+            ws.set_column(24, 24, 34)
+            ws.set_column(20, 22, 13)
+            ws.set_column(25, 29, 15)
+            wd = AR_DAYS[day.weekday()]
+            ws.write(1, 1, "مجمع اليوم %s %d-%d - الي نهاية الفترة الثانية" % (wd, day.day, day.month), title)
+            ws.write(1, 19, "الفترة الاولي (من بداية اليوم : 01:00)", title)
+            ws.write(1, 24, "الفترة الثانية (01:00: الي نهاية اليوم)", title)
+            H1 = ["#", "اسم المحصل", "المكالمات المغطاة", "المكالمات الناجحة", "نسبة تحقيق الناجحة",
+                  "عدد محاولات الاتصال ", "عدد عملاء التواصل الفعلي", "عملاء ردّوا", "عملاء لم يردّوا",
+                  "افادات بدون محاولة اتصال", "نسبة تحقيق التغطية (الفعلية )", "وقت المكالمات",
+                  "الوقت الكلي (رنين + مكالمة)", "عدد ساعات العمل", "الوقت المهدر", "معدل اهدار الوقت"]
+            H2 = ["#", "اسم المحصل", "المكالمات المغطاة", "المكالمات الناجحة", "وقت اول متابعة"]
+            H3 = ["#", "اسم المحصل", "المكالمات المغطاة", "المكالمات الناجحة", "وقت اول متابعة", "وقت اخر متابعة"]
+            for i, h in enumerate(H1):
+                ws.write(2, i, h, hdr)
+            for i, h in enumerate(H2):
+                ws.write(2, 18 + i, h, hdr)
+            for i, h in enumerate(H3):
+                ws.write(2, 23 + i, h, hdr)
+            r0 = 3
+            n = len(df)
+            for i, r in enumerate(df.itertuples(index=False)):
+                row = r0 + i
+                xr = row + 1  # رقم الصف في Excel
+                cov = r.p1 + r.p2
+                na = int(noatt.get((r.collector, day), 0))
+                ws.write(row, 0, i + 1, cell)
+                ws.write(row, 1, r.collector, name)
+                ws.write_number(row, 2, cov, cell)
+                ws.write_blank(row, 3, None, cell)
+                ws.write_formula(row, 4, '=IF(D%d="","",D%d/%d)' % (xr, xr, SUCCESS_DENOM), pct)
+                ws.write_number(row, 5, r.attempts, cell)
+                ws.write_number(row, 6, r.contacted, cell)
+                ws.write_number(row, 7, r.answered, cell)
+                ws.write_number(row, 8, r.contacted - r.answered, cell)
+                ws.write_number(row, 9, na, cell)
+                ws.write_formula(row, 10, "=G%d/%d" % (xr, COVER_DENOM), pct)
+                ws.write_number(row, 11, r.talk / 86400.0, tfmt)
+                ws.write_number(row, 12, r.total / 86400.0, tfmt)
+                ws.write_number(row, 13, r.work_secs / 86400.0, tfmt)
+                ws.write_string(row, 14, _min_to_hm(r.wasted_min), cell)
+                ws.write_number(row, 15, r.waste_rate, pct)
+                # الفترة الأولى
+                ws.write(row, 18, i + 1, cell)
+                ws.write(row, 19, r.collector, name)
+                ws.write_number(row, 20, r.p1, cell)
+                ws.write_blank(row, 21, None, cell)
+                ws.write_datetime(row, 22, r.first.to_pydatetime(), dtf)
+                # الفترة الثانية
+                ws.write(row, 23, i + 1, cell)
+                ws.write(row, 24, r.collector, name)
+                ws.write_number(row, 25, r.p2, cell)
+                ws.write_blank(row, 26, None, cell)
+                ws.write_datetime(row, 27, r.first.to_pydatetime(), dtf)
+                ws.write_datetime(row, 28, r.last.to_pydatetime(), dtf)
+            gt = r0 + n
+            a_, b_ = r0 + 1, r0 + n  # صفوف Excel للمجاميع
+            def S(col):
+                L = chr(ord("A") + col)
+                return "=SUM(%s%d:%s%d)" % (L, a_, L, b_)
+            ws.write(gt, 0, "", gt_c)
+            ws.write(gt, 1, "Grand Total", gt_n)
+            for col in (2, 5, 6, 7, 8, 9):
+                ws.write_formula(gt, col, S(col), gt_c)
+            ws.write_blank(gt, 3, None, gt_c)
+            ws.write_blank(gt, 10, None, gt_c)
+            ws.write_formula(gt, 11, S(11), gt_t)
+            ws.write_formula(gt, 12, S(12), gt_t)
+            ws.write(gt, 19, "Grand Total", gt_n)
+            ws.write_formula(gt, 20, "=SUM(U%d:U%d)" % (a_, b_), gt_c)
+            ws.write(gt, 24, "Grand Total", gt_n)
+            ws.write_formula(gt, 25, "=SUM(Z%d:Z%d)" % (a_, b_), gt_c)
+        if not wb.worksheets():
+            ws = wb.add_worksheet("جدول")
+            ws.write(0, 0, "لا توجد بيانات")
     return out.getvalue()
 
 
 def render_collectors_page(st, cleaned, act, num2clients):
     daily, total, info = collector_performance(cleaned, act, num2clients)
-    st.subheader("أداء المحصّلين")
+    st.subheader("إجمالي أداء المحصّلين")
     c = st.columns(4)
     c[0].metric("عدد المحصّلين", len(total))
-    c[1].metric("إجمالي المحاولات", int(total["attempts"].sum()))
-    c[2].metric("مكالمات منسوبة", f'{info["out_attributed"]:,} / {info["out_calls"]:,}')
-    c[3].metric("مكالمات Call Script (منسوبة للمحصّل)", f'{info["script_attributed"]:,} / {info["script_calls"]:,}')
-    st.caption("الوقت الكلي = وقت الرنين + وقت المكالمة، شامل المكالمات التي لم يُرد عليها. "
-               "كل عميل يُحسب مرة واحدة لكل محصّل.")
-    st.markdown("#### ملخص الفترة (مرتّب بالوقت الكلي)")
+    c[1].metric("إجمالي المحاولات (صادر ووارد)", int(total["attempts"].sum()))
+    c[2].metric("إجمالي العملاء المتصل بهم (صادر ووارد)", int(total["clients_contacted"].sum()))
+    c[3].metric("إجمالي العملاء بدون محاولة", int(total["clients_no_attempt"].sum()))
+    st.caption("الاتصال بالعميل يُحسب سواء بدأه المحصّل أو العميل. العملاء أعداد مميزة، والمحاولات والوقت يشملان الصادر والواردة، وتُنسب للمحصّل صاحب الافادة.")
     t = total.copy(); t["collector"] = t["collector"].map(short_name)
+    import altair as alt
+    st.markdown("#### المحاولات (صادر ووارد) والرد عليها لكل محصّل")
+    st.markdown('<div style="direction:rtl;text-align:right;font-size:15px;margin:0 0 8px;color:#49335B"><span style="color:#1976D2">● محاولات</span> &nbsp; <span style="color:#64B5F6">● تم الرد</span> &nbsp; <span style="color:#E53935">● لم يرد</span></div>', unsafe_allow_html=True)
+    calls_chart = t[["collector", "attempts", "answered", "unanswered"]].melt(
+        id_vars="collector", var_name="metric", value_name="count")
+    calls_chart["metric"] = calls_chart["metric"].map({
+        "attempts": "محاولات", "answered": "تم الرد", "unanswered": "لم يرد"})
+    calls_plot = alt.Chart(calls_chart).mark_bar().encode(
+        x=alt.X("collector:N", sort=None, title="المحصّل", axis=alt.Axis(labelAngle=-35, labelLimit=120, labelFontSize=11)),
+        xOffset=alt.XOffset("metric:N"), y=alt.Y("count:Q", title="عدد المكالمات"),
+        color=alt.Color("metric:N", title="نوع المكالمة", legend=None),
+        tooltip=["collector:N", "metric:N", "count:Q"]
+    ).properties(height=390).configure_view(strokeOpacity=0).configure_axis(labelFont="Cairo", titleFont="Cairo")
+    st.altair_chart(calls_plot, use_container_width=True)
+    st.markdown("#### العملاء لكل محصّل، الصادر والوارد")
+    st.markdown('<div style="direction:rtl;text-align:right;font-size:15px;margin:0 0 8px;color:#49335B"><span style="color:#1976D2">● تم التواصل</span> &nbsp; <span style="color:#E53935">● تم الرد</span> &nbsp; <span style="color:#FB8C00">● لم يتم الرد</span> &nbsp; <span style="color:#757575">● بدون محاولة</span></div>', unsafe_allow_html=True)
+    clients_chart = t[["collector", "clients_contacted", "clients_answered",
+                       "clients_not_answered", "clients_no_attempt"]].melt(
+        id_vars="collector", var_name="metric", value_name="count")
+    clients_chart["metric"] = clients_chart["metric"].map({
+        "clients_contacted": "تم التواصل", "clients_answered": "تم الرد",
+        "clients_not_answered": "لم يتم الرد", "clients_no_attempt": "بدون محاولة"})
+    clients_plot = alt.Chart(clients_chart).mark_bar().encode(
+        x=alt.X("collector:N", sort=None, title="المحصّل", axis=alt.Axis(labelAngle=-35, labelLimit=120, labelFontSize=11)),
+        xOffset=alt.XOffset("metric:N"), y=alt.Y("count:Q", title="عدد العملاء"),
+        color=alt.Color("metric:N", title="حالة العملاء", legend=None),
+        tooltip=["collector:N", "metric:N", "count:Q"]
+    ).properties(height=420).configure_view(strokeOpacity=0).configure_axis(labelFont="Cairo", titleFont="Cairo")
+    st.altair_chart(clients_plot, use_container_width=True)
+    st.markdown("#### ملخص الفترة (الأرقام لكل محصّل)")
     st.dataframe(t[TOTAL_COLS].rename(columns=AR), use_container_width=True,
                  hide_index=True)
-    try:
-        st.bar_chart(total.assign(c=total["collector"].map(short_name),
-                                  hours=total["total"] / 3600).set_index("c")["hours"])
-    except Exception:
-        pass
     st.markdown("#### يوم بيوم")
     names = ["الكل"] + [short_name(x) for x in total["collector"]]
     pick = st.selectbox("المحصّل", names)
@@ -537,14 +804,11 @@ def render_collectors_page(st, cleaned, act, num2clients):
     d = d.assign(collector=d["short"])
     st.dataframe(d[DAILY_COLS].rename(columns=AR), use_container_width=True,
                  hide_index=True)
-    with st.expander("التغطية والملاحظات"):
-        st.write(f"- مكالمات صادرة (بدون Call Script): {info['out_calls']:,}")
-        st.write(f"- منسوبة لمحصّل: {info['out_attributed']:,}")
+    with st.expander("ملاحظات التغطية"):
         st.write(f"- بدون عميل مطابق في ملف الأرقام: {info['out_no_client']:,}")
-        st.write(f"- العميل بلا صف نشاط في نفس اليوم (غير منسوبة): {info['out_client_no_activity_that_day']:,}")
+        st.write(f"- العميل بلا صف نشاط في نفس اليوم: {info['out_client_no_activity_that_day']:,}")
         st.write(f"- عميل-يوم له أكثر من محصّل: {info['client_days_multi_collector']} "
-                 f"(المكالمات تُنسب للمحصّل صاحب أول صف نشاط في اليوم)")
-        st.write(f"- مكالمات Call Script الآلية: {info['script_calls']:,} (منسوبة للمحصّل صاحب العميل: {info['script_attributed']:,}، وتُحسب محاولات)")
+                 f"(يُحسب العميل لكل محصّل كتب عنده افادة)")
     st.download_button("تحميل ملخص المحصّلين (Excel)",
                        build_collectors_workbook(daily, total, info),
                        "collectors_performance.xlsx",
@@ -554,23 +818,30 @@ def render_collectors_page(st, cleaned, act, num2clients):
 THEME_CSS = """
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700&display=swap');
-:root { --p:#4F008C; --p2:#7B2FBE; --soft:#F3EAFB; --accent:#FF375E; }
+:root { --p:#4F008C; --p2:#7B2FBE; --soft:#F3EAFB; --accent:#FF375E; --ink:#27163A; }
 html, body, [class*="css"], .stApp { font-family:'Cairo','Segoe UI',sans-serif; direction:rtl; }
-.stApp { background:#FAF7FD; }
+.stApp { background:#FAF7FD; color:var(--ink); text-align:right; }
 header[data-testid="stHeader"] { background:transparent; }
 .hdr { background:linear-gradient(135deg,#4F008C 0%,#7B2FBE 100%); color:#fff;
-  padding:26px 32px; border-radius:16px; margin-bottom:24px;
-  border-bottom:4px solid var(--accent); box-shadow:0 6px 18px rgba(79,0,140,.25); }
-.hdr-t { font-size:2rem; font-weight:700; }
-.hdr-s { font-size:1rem; opacity:.85; margin-top:4px; }
+  text-align:right; padding:20px 28px; border-radius:16px; margin:6px 0 22px;
+  border-bottom:4px solid var(--accent); box-shadow:0 6px 18px rgba(79,0,140,.18); }
+.hdr-t { font-size:1.8rem; font-weight:700; line-height:1.5; }
+.hdr-s { font-size:1rem; opacity:.9; margin-top:2px; }
+.logo-placeholder { min-height:92px; border:1px dashed #B99AD5; border-radius:14px;
+  background:#fff; color:#806299; display:flex; align-items:center; justify-content:center;
+  font-weight:600; text-align:center; padding:8px; }
+h1, h2, h3, h4, p, label, [data-testid="stMetricLabel"] { text-align:right; }
 h2, h3, h4 { color:var(--p) !important; font-weight:700 !important; }
 section[data-testid="stSidebar"] { background:var(--soft); border-left:1px solid #E1CDF3; }
+section[data-testid="stSidebar"] * { text-align:right; }
 .stButton > button, .stDownloadButton > button { background:var(--p); color:#fff; border:0;
   border-radius:10px; padding:.55rem 1.6rem; font-weight:600; }
 .stButton > button:hover, .stDownloadButton > button:hover { background:var(--p2); color:#fff; }
 [data-testid="stFileUploader"] section { background:#fff; border:1.5px dashed var(--p2); border-radius:12px; }
 [data-testid="stFileUploader"] label p { color:var(--p); font-weight:600; }
 [data-testid="stDataFrame"] { border:1px solid #E1CDF3; border-radius:10px; }
+[data-testid="stMetric"] { background:#fff; border:1px solid #E8DDF1; border-radius:12px;
+  padding:14px 16px; box-shadow:0 3px 10px rgba(79,0,140,.06); }
 div[role="radiogroup"] label[data-baseweb="radio"] div:first-child { border-color:var(--p) !important; }
 </style>
 """
@@ -580,15 +851,67 @@ def apply_theme(st):
     st.markdown(THEME_CSS, unsafe_allow_html=True)
 
 
+# ---------- مؤشرات الرسم اليومي ----------
+def build_activity_daily_chart(enriched, cleaned):
+    """ملخص يومي لمحاولات المكالمات والعملاء في النشاط بلا أي محاولة."""
+    if len(cleaned):
+        calls = cleaned[cleaned["kind"].isin(["out", "script", "in", "inq"])].copy()
+        calls["answered_call"] = (
+            (calls["Status"] == "Answered") &
+            (calls["kind"] != "script") &
+            ((calls["kind"].isin(["out"])) | (calls["talk"] > 0))
+        )
+        call_daily = calls.groupby("date").agg(
+            attempts=("kind", "size"),
+            answered=("answered_call", "sum"),
+        )
+        call_daily["unanswered"] = call_daily["attempts"] - call_daily["answered"]
+    else:
+        call_daily = pd.DataFrame(columns=["attempts", "answered", "unanswered"])
+
+    if len(enriched):
+        activity = enriched.copy()
+        activity["date"] = pd.to_datetime(activity["Created on"]).dt.date
+        activity["client"] = activity["Debtor"].map(client_id)
+        activity["has_attempt"] = activity[COL_ATTEMPT] == "فيه محاولة اتصال"
+        client_day = activity.groupby(["date", "client"]).agg(
+            has_attempt=("has_attempt", "any")).reset_index()
+        no_attempt = (~client_day["has_attempt"]).groupby(client_day["date"]).sum()
+        call_daily["clients_no_attempt"] = no_attempt
+    else:
+        call_daily["clients_no_attempt"] = 0
+    call_daily = call_daily.fillna(0).astype(int).sort_index()
+    call_daily.index = call_daily.index.astype(str)
+    call_daily.index.name = "اليوم"
+    return call_daily.rename(columns={
+        "attempts": "إجمالي المحاولات (صادر ووارد)",
+        "answered": "تم الرد",
+        "unanswered": "لم يتم الرد",
+        "clients_no_attempt": "عملاء في النشاط بدون محاولة",
+    })
+
+
 # ---------- واجهة Streamlit ----------
 def main():
     import streamlit as st
-    st.set_page_config(page_title="نظام متابعة التحصيل", page_icon="📞", layout="wide")
+    st.set_page_config(page_title="نظام متابعة مكالمات المحصلين", page_icon="📞", layout="wide")
     apply_theme(st)
-    st.markdown(
-        '<div class="hdr"><div class="hdr-t">نظام متابعة التحصيل</div>'
-        '<div class="hdr-s">تقرير النشاط والمكالمات</div></div>',
-        unsafe_allow_html=True)
+    logo_path = None
+    for _n in ("ejada_logo.png", "ejada_logo.jpg", "ejada_logo.jpeg"):
+        if Path(__file__).with_name(_n).exists():
+            logo_path = Path(__file__).with_name(_n)
+            break
+    logo_col, title_col = st.columns([1, 5])
+    with logo_col:
+        if logo_path is not None:
+            st.image(str(logo_path), use_container_width=True)
+        else:
+            st.markdown('<div class="logo-placeholder">شعار الشركة</div>', unsafe_allow_html=True)
+    with title_col:
+        st.markdown(
+            '<div class="hdr"><div class="hdr-t">نظام متابعة مكالمات المحصلين</div>'
+            '<div class="hdr-s">متابعة النشاط والمكالمات اليومية</div></div>',
+            unsafe_allow_html=True)
 
     page = st.sidebar.radio("الصفحة", ["ربط النشاط بالمكالمات", "أداء المحصّلين"])
     act_f = st.file_uploader("1) شيت النشاط (xlsx)", type=["xlsx"])
@@ -608,22 +931,54 @@ def main():
 
     if act_f and phones_f and calls_f and st.button("تشغيل"):
         with st.spinner("جاري المعالجة..."):
+            act_bytes = act_f.getvalue()
+            phones_bytes = phones_f.getvalue()
             enriched, cleaned, missing, summary = process(
-                io.BytesIO(act_f.getvalue()), phones_f, calls_f, calls_f.name)
+                io.BytesIO(act_bytes), io.BytesIO(phones_bytes), calls_f, calls_f.name)
             data = build_output_workbook(enriched, cleaned, missing)
+            n2c = build_phone_map(io.BytesIO(phones_bytes))
+            act_raw = pd.read_excel(io.BytesIO(act_bytes), dtype=str)
+            st.session_state["match"] = (enriched, cleaned, missing, data, n2c, act_raw)
 
-        st.subheader("معاينة النتيجة")
-        st.dataframe(enriched[ADDED_COLS].head(50))
+    if "match" in st.session_state:
+        enriched, cleaned, missing, data, n2c, act_raw = st.session_state["match"]
+        st.subheader("ملخص محاولات الاتصال حسب اليوم")
+        st.markdown('<div style="direction:rtl;text-align:right;font-size:15px;margin:0 0 8px;color:#49335B"><span style="color:#1976D2">● إجمالي المحاولات</span> &nbsp; <span style="color:#64B5F6">● تم الرد</span> &nbsp; <span style="color:#E53935">● لم يرد</span> &nbsp; <span style="color:#757575">● عملاء بالنشاط بدون محاولة</span></div>', unsafe_allow_html=True)
+        chart = build_activity_daily_chart(enriched, cleaned)
+        if len(chart):
+            import altair as alt
+            chart_long = chart.reset_index().melt(id_vars="اليوم", var_name="المؤشر", value_name="العدد")
+            activity_plot = alt.Chart(chart_long).mark_bar().encode(
+                x=alt.X("اليوم:N", title="اليوم"), xOffset=alt.XOffset("المؤشر:N"),
+                y=alt.Y("العدد:Q", title="العدد"), color=alt.Color("المؤشر:N", title="المؤشر", legend=None),
+                tooltip=["اليوم:N", "المؤشر:N", "العدد:Q"]
+            ).properties(height=340).configure_view(strokeOpacity=0).configure_axis(
+                labelFont="Cairo", titleFont="Cairo")
+            st.altair_chart(activity_plot, use_container_width=True)
+            st.caption("عدد المحاولات يشمل أرجل المكالمات الصادرة والواردة؛ والرد يُحسب عند وجود إجابة ومكالمة فعلية.")
+        else:
+            st.info("لا توجد مكالمات أو بيانات نشاط لعرضها.")
 
         st.subheader("عملاء في النشاط بدون أرقام في شيت الأرقام")
         if len(missing):
-            st.dataframe(missing)
+            st.dataframe(missing, use_container_width=True, hide_index=True)
         else:
             st.write("لا يوجد — كل العملاء لهم أرقام.")
 
         st.download_button(
             "تحميل الشيت المحدّث", data, "activity_updated_daymatch.xlsx",
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+        st.subheader("جدول الفترات (مجمع اليوم / الفترة الأولى / الفترة الثانية)")
+        day_list = sorted(pd.to_datetime(act_raw["Created on"]).dt.date.unique())
+        pick_day = st.selectbox("اليوم", ["كل الأيام"] + [str(d) for d in day_list])
+        sel = None if pick_day == "كل الأيام" else {d for d in day_list if str(d) == pick_day}
+        with st.spinner("جاري بناء الجدول..."):
+            periods_xlsx = build_periods_workbook(cleaned, act_raw, n2c, enriched, sel)
+        st.download_button(
+            "تحميل جدول الفترات (Excel)", periods_xlsx, "periods_table.xlsx",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        st.caption("المكالمات الناجحة تُترك فارغة. الفترة الأولى قبل 1:00 م والثانية من 1:00 م.")
 
 
 if __name__ == "__main__":
