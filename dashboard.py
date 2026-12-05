@@ -876,7 +876,7 @@ h1, h2, h3, h4, h5, p, label { text-align:right; }
 h2, h3, h4 { color:#0B2E59 !important; font-weight:700 !important; }
 .hdr { display:flex; flex-direction:row; direction:rtl; align-items:center; gap:22px;
        padding:2px 0 14px; border-bottom:2px solid #DEEBF7; margin-bottom:16px; }
-.hdr img { height:88px; width:auto; max-width:160px; object-fit:contain; }
+.hdr img { height:124px; width:auto; max-width:240px; object-fit:contain; }
 .hdr-ph { height:88px; width:120px; border:1px dashed #9DC3E6; border-radius:12px;
           color:#5B7A99; display:flex; align-items:center; justify-content:center; font-size:.8rem; }
 .hdr-t { font-size:1.7rem; font-weight:700; color:#0B2E59; line-height:1.35; }
@@ -920,7 +920,7 @@ h2, h3, h4 { color:#0B2E59 !important; font-weight:700 !important; }
 @media (max-width: 640px) {
   .block-container { padding-top:3.6rem !important; }
   .hdr { gap:12px; }
-  .hdr img { height:66px; }
+  .hdr img { height:92px; }
   .hdr-t { font-size:1.32rem; }
 }
 </style>
