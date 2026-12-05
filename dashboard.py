@@ -897,6 +897,7 @@ h2, h3, h4 { color:#0B2E59 !important; font-weight:700 !important; }
        border-radius:14px; padding:12px 14px; }
 .kpi-v { font-size:1.4rem; font-weight:700; color:#0B2E59; line-height:1.2; }
 .kpi-l { font-size:.8rem; color:#5B7A99; margin-top:3px; }
+.kpi-n { font-size:.66rem; color:#8A9BB0; margin-top:4px; }
 .sec { font-size:1.1rem; font-weight:700; color:#0B2E59; margin:20px 0 8px;
        direction:rtl; text-align:right !important; width:100%;
        border-right:5px solid #2E75B6; padding-right:10px; }
@@ -1074,7 +1075,7 @@ def _short_name(n, limit=19):
 
 def ranked_bars(df, title, series=None, value_col=None, label_fn=None,
                 tips=(), name_col="name", height=330, sort_field=None,
-                sort_order="descending", right=1.16):
+                sort_order="descending", right=1.16, seg_labels=False):
     """أعمدة أفقية مرتّبة، واسم المحصّل جوه مساحة الرسم على الشمال
     (من غير محور رأسي، فالأسماء بتبان على أي عرض شاشة)."""
     d = df.copy()
@@ -1110,12 +1111,25 @@ def ranked_bars(df, title, series=None, value_col=None, label_fn=None,
             frames.append(f)
         long = pd.concat(frames, ignore_index=True)
         long["_val"] = long["_val"].fillna(0)
+        long["_lab"] = long["_val"].map(_num)
+        long["_mid"] = long["_val"] / 2.0
+        if seg_labels:
+            for _nm_, _g in long.groupby(name_col):
+                _g = _g.sort_values("_ord")
+                _cum = _g["_val"].cumsum() - _g["_val"]
+                long.loc[_g.index, "_mid"] = _cum + _g["_val"] / 2.0
         bars = alt.Chart(long).mark_bar().encode(
             y=y, x=x, order=alt.Order("_ord:Q"),
             color=alt.Color("_ser:N", title=None,
                             scale=alt.Scale(domain=[s[1] for s in series],
                                             range=[s[2] for s in series])),
             tooltip=tip)
+        if seg_labels:
+            segtxt = alt.Chart(long).mark_text(
+                align="center", fontSize=10.5, fontWeight="bold").encode(
+                y=y, x=alt.X("_mid:Q"), text=alt.Text("_lab:N"),
+                color=alt.condition(alt.datum._ord == 0, alt.value("#FFFFFF"),
+                                    alt.value("#0B2E59")))
     else:
         bars = alt.Chart(d).mark_bar(color=BLUES[2]).encode(
             y=y, x=x, tooltip=tip)
@@ -1124,6 +1138,8 @@ def ranked_bars(df, title, series=None, value_col=None, label_fn=None,
                                    color=INK).encode(
         y=y, x=alt.value(2), text=alt.Text("_nm:N"))
     layers = [bars, names]
+    if series and seg_labels:
+        layers.append(segtxt)
     if label_fn is not None:
         d["_lab"] = [label_fn(r) for _, r in d.iterrows()]
         layers.append(alt.Chart(d).mark_text(
@@ -1227,12 +1243,17 @@ def kpi_html(t):
         ("إجمالي المحاولات (صادر ووارد)", _num(t["attempts"].sum())),
         ("العملاء المتصل بهم (مجموع المحصّلين)", _num(t["clients_contacted"].sum())),
         ("عملاء تم الرد (مجموع المحصّلين)", _num(t["clients_answered"].sum())),
+        ("عملاء لم يتم الرد (مجموع المحصّلين)", _num(t["clients_not_answered"].sum())),
         ("وقت المكالمات", _fmt_hms(int(t["talk"].sum()))),
         ("الوقت المهدر", _min_to_hm(t["wasted_min"].sum())),
-        ("معدل إهدار الوقت (كل المحصّلين)", _pct(rate)),
+        ("معدل إهدار الوقت (كل المحصّلين)", _pct(rate),
+         "الوقت المهدر ÷ وقت ساعات العمل"),
     ]
     cards = "".join('<div class="kpi"><div class="kpi-v">%s</div>'
-                    '<div class="kpi-l">%s</div></div>' % (v, l) for l, v in items)
+                    '<div class="kpi-l">%s</div>%s</div>'
+                    % (it[1], it[0],
+                       ('<div class="kpi-n">%s</div>' % it[2]) if len(it) > 2 else "")
+                    for it in items)
     return '<div class="kpis">%s</div>' % cards
 
 
@@ -1683,31 +1704,36 @@ def main():
     # ---------- الجزء الأول: العملاء المتصل بهم والردود ----------
     st.markdown('<div class="sec">العملاء المتصل بهم والردود</div>',
                 unsafe_allow_html=True)
-    _rh = max(330, 44 * len(t) + 30)
+    n1, n2 = st.columns(2, gap="medium")
+    with n1:
+        _chart(ranked_bars(
+            t, "افادات بدون أي محاولة اتصال لكل محصّل",
+            value_col="افادات بدون محاولة اتصال",
+            label_fn=lambda r: _num(r["افادات بدون محاولة اتصال"]),
+            tips=[("افادات بدون محاولة اتصال", "افادات بدون محاولة"),
+                  ("activity_rows", "عدد الافادات")]))
+    with n2:
+        _chart(ranked_bars(
+            t, "عملاء بدون أي محاولة اتصال لكل محصّل",
+            value_col="clients_no_attempt",
+            label_fn=lambda r: _num(r["clients_no_attempt"]),
+            tips=[("clients_no_attempt", "عملاء بدون محاولة"),
+                  ("clients_in_activity", "عملاء في النشاط")]))
     _chart(ranked_bars(
         t, "عملاء تم الرد / لم يتم الرد لكل محصّل",
         series=[("clients_answered", "عملاء تم الرد", BLUES[1]),
                 ("clients_not_answered", "عملاء لم يتم الرد", BLUES[3])],
-        label_fn=lambda r: "تم الرد %s · لم يتم الرد %s" % (
-            _num(r["clients_answered"]), _num(r["clients_not_answered"])),
-        tips=[("clients_contacted", "العملاء المتصل بهم"),
-              ("clients_ratio", "تم الرد من المتصل بهم")],
-        right=2.2))
+        tips=[("clients_answered", "تم الرد"),
+              ("clients_not_answered", "لم يتم الرد"),
+              ("clients_contacted", "الإجمالي (المتصل بهم)")],
+        seg_labels=True))
     r2c1, r2c2 = st.columns(2, gap="medium")
     with r2c1:
-        _chart(dual_bars(
-            t, "افادات بدون أي محاولة اتصال (افادات وعملاء) لكل محصّل",
-            [("افادات بدون محاولة اتصال", "افادات بدون محاولة اتصال", BLUES[1]),
-             ("clients_no_attempt", "عملاء بدون محاولة اتصال", BLUES[3])],
-            tips=[("activity_rows", "عدد الافادات"),
-                  ("clients_in_activity", "عملاء في النشاط")],
-            sort_col="افادات بدون محاولة اتصال", height=_rh))
-    with r2c2:
         _chart(ranked_bars(
             t, "العملاء المتصل بهم لكل محصّل", value_col="clients_contacted",
             label_fn=lambda r: _num(r["clients_contacted"]),
             tips=[("clients_contacted", "العملاء المتصل بهم"),
-                  ("clients_in_activity", "عملاء في النشاط")], height=_rh))
+                  ("clients_in_activity", "عملاء في النشاط")]))
     r3c1, r3c2 = st.columns(2, gap="medium")
     with r3c1:
         _chart(ranked_bars(
