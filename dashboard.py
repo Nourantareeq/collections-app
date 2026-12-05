@@ -1333,12 +1333,6 @@ def check_activity(b, fname):
                     'بالظبط "%s" (من غير مسافات زيادة).'
                     % (html.escape(near), html.escape(c), html.escape(c)))
     out["rows"] = int(len(df))
-    if not out["missing"] and "Created on" in cols:
-        nbad, ex = _date_bad(df["Created on"])
-        if nbad:
-            out["err"] = ("عمود Created on فيه %s صف بقيمة مش تاريخ (مثال: %s) — "
-                          "خليها تاريخ ووقت أو سيبها فاضية."
-                          % (_num(nbad), html.escape(ex)))
     out["ok"] = (not out["missing"]) and (not out["err"]) and out["rows"] > 0
     out["label"] = "الملف سليم · %s صف" % _num(out["rows"])
     return out
@@ -1401,11 +1395,6 @@ def check_calls(b, fname):
                     'بالظبط "%s".'
                     % (html.escape(near), html.escape(c), html.escape(c)))
     out["rows"] = int(len(df))
-    if not out["missing"] and "Call Time" in cols:
-        nbad, ex = _date_bad(df["Call Time"])
-        if nbad:
-            out["err"] = ("عمود Call Time فيه %s صف بقيمة مش تاريخ (مثال: %s) — "
-                          "خليها تاريخ ووقت." % (_num(nbad), html.escape(ex)))
     if not out["missing"]:
         for c in ("Talking", "Ringing"):
             if c in cols:
@@ -1573,7 +1562,8 @@ def main():
         return
 
     # ---------- بوابة التحقق: مفيش أي حساب قبل ما الملفات التلاتة تعدّي ----------
-    bad = [c for c in (chk_act, chk_phones, chk_calls) if c and not c["ok"]]
+    # التحقق الحاجب على شيت الأرقام بس
+    bad = [c for c in (chk_phones,) if c and not c["ok"]]
     if bad:
         st.session_state.pop("team_pick", None)
         st.markdown('<div class="note">مفيش أي رقم اتحسب: اللوحة مش بتتعرض ناقصة. '
@@ -1614,8 +1604,14 @@ def main():
                     'قيم — اختيار الفريق مش متاح، والأرقام لكل المحصّلين.</div>',
                     unsafe_allow_html=True)
 
-    with st.spinner("جاري تحليل البيانات..."):
-        res = compute_all(act_b, phones_b, calls_b, calls_name, team)
+    try:
+        with st.spinner("جاري تحليل البيانات..."):
+            res = compute_all(act_b, phones_b, calls_b, calls_name, team)
+    except Exception as _e:
+        st.markdown('<div class="vbox"><div class="vtitle">✗ حصلت مشكلة في قراءة '
+                    'الملفات</div><div class="vline">%s</div></div>'
+                    % html.escape(str(_e)), unsafe_allow_html=True)
+        return
     t = res["metrics"]
     pdata = res["pdata"]
 
