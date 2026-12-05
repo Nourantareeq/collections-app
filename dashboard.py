@@ -885,6 +885,7 @@ DASH_CSS = """
 @import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700&display=swap');
 html, body, [class*="css"], .stApp { font-family:'Cairo','Segoe UI',sans-serif; direction:rtl; }
 .stApp { background:#FFFFFF; }
+[data-testid="stElementToolbar"], [data-testid="stElementToolbarButton"] { display:none !important; }
 .block-container { padding-top:4.4rem; padding-bottom:2rem; max-width:1500px; }
 header[data-testid="stHeader"] { background:#FFFFFF; }
 h1, h2, h3, h4, h5, p, label { text-align:right; }
@@ -965,7 +966,7 @@ def _num(v):
 
 
 # ---------- جدول مؤشرات المحصّلين (كله مبني على مخرجات نفس الحسابات) ----------
-APP_VER = "v17b"
+APP_VER = "v18"
 
 
 def ensure_cols(t):
@@ -974,7 +975,7 @@ def ensure_cols(t):
     t = t.copy()
     for c in ("out_n", "in_n", "out_ring", "attempts", "answered", "unanswered",
               "clients_contacted", "clients_answered", "clients_not_answered",
-              "clients_in_activity", "clients_no_attempt", "talk", "covered",
+              "clients_in_activity", "clients_no_attempt", "talk", "covered", "cov_c", "total",
               "period_days", "activity_rows", "افادات بدون محاولة اتصال"):
         if c not in t.columns:
             t[c] = 0
@@ -993,10 +994,10 @@ def ensure_cols(t):
     if "out_ring_hms" not in t.columns:
         t["out_ring_hms"] = t["out_ring"].map(lambda v: _fmt_hms(int(v)))
     if "covered_str" not in t.columns:
-        t["covered_str"] = t["covered"].map(_num)
+        t["covered_str"] = t["cov_c"].map(_num)
     if "cov_avg_str" not in t.columns:
         t["cov_avg_str"] = [("%.1f" % (c / d)) if d > 0 else "—"
-                            for c, d in zip(t["covered"], t["period_days"])]
+                            for c, d in zip(t["cov_c"], t["period_days"])]
     for c in ("talk_hms", "work_hms", "ring_hms", "total_hms"):
         if c not in t.columns:
             t[c] = "—"
@@ -1018,16 +1019,18 @@ def metrics_table(daily, total, pdata, summary):
             rows.append({"collector": r.collector, "date": day,
                          "wasted_min": float(r.wasted_min),
                          "work_secs": float(r.work_secs),
-                         "covered": int(r.cov_day)})
+                         "covered": int(r.cov_day),
+                         "cov_c": int(r.contacted)})
     if rows:
         w = pd.DataFrame(rows)
         g = w.groupby("collector").agg(
             wasted_min=("wasted_min", "sum"),
             work_secs=("work_secs", "sum"),
             covered=("covered", "sum"),
+            cov_c=("cov_c", "sum"),
             period_days=("date", "nunique")).reset_index()
         t = t.merge(g, on="collector", how="left")
-    for c in ("wasted_min", "work_secs", "covered", "period_days"):
+    for c in ("wasted_min", "work_secs", "covered", "cov_c", "period_days"):
         if c not in t.columns:
             t[c] = 0
         t[c] = pd.to_numeric(t[c], errors="coerce").fillna(0)
@@ -1060,7 +1063,7 @@ def metrics_table(daily, total, pdata, summary):
         for a, w in zip(t["attempts"], t["work_secs"])]
     t["coverage_pct"] = [
         (c / (COVER_DENOM * d)) if d > 0 else float("nan")
-        for c, d in zip(t["covered"], t["period_days"])]
+        for c, d in zip(t["cov_c"], t["period_days"])]
     t["waste_rate"] = [
         (w / (s / 60.0)) if s > 0 else float("nan")
         for w, s in zip(t["wasted_min"], t["work_secs"])]
@@ -1075,8 +1078,8 @@ def metrics_table(daily, total, pdata, summary):
     t["waste_str"] = t["waste_rate"].map(_pct)
     t["coverage_str"] = t["coverage_pct"].map(_pct)
     t["cov_avg_str"] = [("%.1f" % (c / d)) if d > 0 else "—"
-                        for c, d in zip(t["covered"], t["period_days"])]
-    t["covered_str"] = t["covered"].map(_num)
+                        for c, d in zip(t["cov_c"], t["period_days"])]
+    t["covered_str"] = t["cov_c"].map(_num)
     t["cph_str"] = t["calls_per_hour"].map(
         lambda v: "—" if pd.isna(v) else "%.1f" % v)
     t["answer_str"] = t["answer_rate"].map(_pct)
@@ -1134,7 +1137,7 @@ def _short_name(n, limit=19):
 def ranked_bars(df, title, series=None, value_col=None, label_fn=None,
                 tips=(), name_col="name", height=330, sort_field=None,
                 sort_order="descending", right=1.16, seg_labels=False,
-                target=None, target_label=""):
+                target=None, target_label="", bar_size=None):
     """أعمدة أفقية مرتّبة، واسم المحصّل جوه مساحة الرسم على الشمال
     (من غير محور رأسي، فالأسماء بتبان على أي عرض شاشة)."""
     d = df.copy()
@@ -1181,7 +1184,7 @@ def ranked_bars(df, title, series=None, value_col=None, label_fn=None,
                 _g = _g.sort_values("_ord")
                 _cum = _g["_val"].cumsum() - _g["_val"]
                 long.loc[_g.index, "_mid"] = _cum + _g["_val"] / 2.0
-        bars = alt.Chart(long).mark_bar().encode(
+        bars = alt.Chart(long).mark_bar(**({"size": bar_size} if bar_size else {})).encode(
             y=y, x=x, order=alt.Order("_ord:Q"),
             color=alt.Color("_ser:N", title=None,
                             scale=alt.Scale(domain=[s[1] for s in series],
@@ -1194,7 +1197,7 @@ def ranked_bars(df, title, series=None, value_col=None, label_fn=None,
                 color=alt.condition(alt.datum._ord == 0, alt.value("#FFFFFF"),
                                     alt.value("#0B2E59")))
     else:
-        bars = alt.Chart(d).mark_bar(color=BLUES[2]).encode(
+        bars = alt.Chart(d).mark_bar(color=BLUES[2], **({"size": bar_size} if bar_size else {})).encode(
             y=y, x=x, tooltip=tip)
 
     layers = [bars]
@@ -1891,8 +1894,9 @@ def main():
             label_fn=lambda r: r["attempts_str"],
             tips=[("attempts_str", "إجمالي المحاولات"),
                   ("clients_no_attempt", "عملاء بدون محاولة")],
-            sort_field="name", sort_order="ascending", height=280,
-            seg_labels=True))
+            sort_field="name", sort_order="ascending",
+            height=int(min(280, 110 + 40 * max(len(dl), 1))),
+            seg_labels=True, bar_size=34))
     if _show('وقت الرنين ووقت المكالمات'):
         # ---------- الصف الثالث: الرنين ووقت المكالمة ----------
         st.markdown('<div class="sec">وقت الرنين ووقت المكالمات</div>',
@@ -1924,6 +1928,15 @@ def main():
                       ("clients_contacted", "العملاء المتصل بهم")]))
             st.markdown('<div class="note">= إجمالي وقت المكالمات ÷ العملاء المتصل بهم.</div>',
                         unsafe_allow_html=True)
+        with r4c4:
+            _chart(ranked_bars(
+                t, "مجموع وقت المكالمات + وقت الرنين لكل محصّل",
+                value_col="total", label_fn=lambda r: r["total_hms"],
+                tips=[("total_hms", "المجموع"), ("talk_hms", "وقت المكالمات"),
+                      ("ring_hms", "وقت الرنين")]))
+            st.markdown('<div class="note">= وقت المكالمات + وقت الرنين لكل المحاولات '
+                        '(المُجابة وغير المُجابة، صادر ووارد).</div>',
+                        unsafe_allow_html=True)
     if _show('التغطية اليومية وسرعة الاتصال'):
         # ---------- الصف الرابع: مؤشرات إضافية ----------
         st.markdown('<div class="sec">التغطية اليومية وسرعة الاتصال</div>',
@@ -1935,11 +1948,11 @@ def main():
                 value_col="coverage_pct", label_fn=lambda r: r["coverage_str"],
                 target=1.0, target_label="الهدف: 150 عميل = 100%",
                 tips=[("coverage_str", "نسبة التغطية"),
-                      ("covered_str", "مجموع العملاء المغطّين (مميزين في كل يوم)"),
-                      ("cov_avg_str", "متوسط العملاء المغطّين في اليوم"),
+                      ("covered_str", "مجموع عملاء التواصل الفعلي (مميزين في كل يوم)"),
+                      ("cov_avg_str", "متوسط عملاء التواصل الفعلي في اليوم"),
                       ("period_days", "أيام العمل")]))
-            st.markdown('<div class="note">التغطية = عدد العملاء المميزين (بدون تكرار) '
-                        'اللي المحصّل غطّاهم في اليوم ÷ 150، ثم المتوسط على أيام العمل. '
+            st.markdown('<div class="note">التغطية = عدد عملاء التواصل الفعلي (بدون تكرار) '
+                        'اللي المحصّل اتصل بيهم في اليوم ÷ 150، ثم المتوسط على أيام العمل. '
                         'الخط الأحمر هو الهدف (150 عميل = 100%).</div>', unsafe_allow_html=True)
         with r5c2:
             _chart(ranked_bars(
