@@ -1719,21 +1719,23 @@ def main():
             label_fn=lambda r: _num(r["clients_no_attempt"]),
             tips=[("clients_no_attempt", "عملاء بدون محاولة"),
                   ("clients_in_activity", "عملاء في النشاط")]))
-    _chart(ranked_bars(
-        t, "عملاء تم الرد / لم يتم الرد لكل محصّل",
-        series=[("clients_answered", "عملاء تم الرد", BLUES[1]),
-                ("clients_not_answered", "عملاء لم يتم الرد", BLUES[3])],
-        tips=[("clients_answered", "تم الرد"),
-              ("clients_not_answered", "لم يتم الرد"),
-              ("clients_contacted", "الإجمالي (المتصل بهم)")],
-        seg_labels=True))
     r2c1, r2c2 = st.columns(2, gap="medium")
+    # أول عمود في الصفحة RTL بيظهر على اليمين: العملاء المتصل بهم يمين، والمتراكم شمال
     with r2c1:
         _chart(ranked_bars(
             t, "العملاء المتصل بهم لكل محصّل", value_col="clients_contacted",
             label_fn=lambda r: _num(r["clients_contacted"]),
             tips=[("clients_contacted", "العملاء المتصل بهم"),
-                  ("clients_in_activity", "عملاء في النشاط")]))
+                  ("clients_in_activity", "عملاء في النشاط")], height=330))
+    with r2c2:
+        _chart(ranked_bars(
+            t, "عملاء تم الرد / لم يتم الرد لكل محصّل",
+            series=[("clients_answered", "عملاء تم الرد", BLUES[1]),
+                    ("clients_not_answered", "عملاء لم يتم الرد", BLUES[3])],
+            tips=[("clients_answered", "تم الرد"),
+                  ("clients_not_answered", "لم يتم الرد"),
+                  ("clients_contacted", "الإجمالي (المتصل بهم)")],
+            seg_labels=True, height=330))
     r3c1, r3c2 = st.columns(2, gap="medium")
     with r3c1:
         _chart(ranked_bars(
