@@ -1771,8 +1771,11 @@ def main():
             series=[("answered", "تم الرد", BLUES[1]),
                     ("unanswered", "لم يتم الرد", BLUES[3])],
             label_fn=lambda r: "{:,.0f}".format(r["attempts"]),
-            tips=[("attempts", "إجمالي المحاولات"),
-                  ("answer_str", "نسبة الرد")]))
+            tips=[("answered", "تم الرد"),
+                  ("unanswered", "لم يتم الرد"),
+                  ("attempts", "إجمالي المحاولات"),
+                  ("answer_str", "نسبة الرد")],
+            seg_labels=True))
 
     # ---------- الصف الثالث: الرنين ووقت المكالمة ----------
     st.markdown('<div class="sec">وقت الرنين ووقت المكالمة</div>',
