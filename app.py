@@ -1,5 +1,3 @@
-
-
 # -*- coding: utf-8 -*-
 """
 ربط النشاط بالمكالمات - نسخة المطابقة اليومية (v2 rules)
@@ -648,106 +646,143 @@ def build_periods_workbook(cleaned, act, num2clients, enriched, days=None):
     out = io.BytesIO()
     with pd.ExcelWriter(out, engine="xlsxwriter") as w:
         wb = w.book
-        title = wb.add_format({"bold": True, "font_size": 13, "font_color": "#4F008C",
-                               "align": "right"})
-        hdr = wb.add_format({"bold": True, "bg_color": "#4F008C", "font_color": "white",
-                             "align": "center", "valign": "vcenter", "text_wrap": True,
-                             "border": 1})
-        cell = wb.add_format({"align": "center", "border": 1})
-        name = wb.add_format({"align": "right", "border": 1})
-        pct = wb.add_format({"align": "center", "border": 1, "num_format": "0.0%"})
-        tfmt = wb.add_format({"align": "center", "border": 1, "num_format": "[h]:mm:ss"})
-        dtf = wb.add_format({"align": "center", "border": 1, "num_format": "yyyy-mm-dd hh:mm:ss"})
-        gt_c = wb.add_format({"align": "center", "border": 1, "bold": True, "bg_color": "#F3EAFB"})
-        gt_n = wb.add_format({"align": "right", "border": 1, "bold": True, "bg_color": "#F3EAFB"})
-        gt_p = wb.add_format({"align": "center", "border": 1, "bold": True, "bg_color": "#F3EAFB", "num_format": "0.0%"})
-        gt_t = wb.add_format({"align": "center", "border": 1, "bold": True, "bg_color": "#F3EAFB", "num_format": "[h]:mm:ss"})
+        # ألوان القالب بالضبط: الأزرق الفاتح = theme4 tint0.4 (9DC3E6)،
+        # الغامق = theme8 tint-0.5 (223962)، خلايا "#" = theme2 (E7E6E6) بخط أسود
+        LIGHT, DARK, HASH = "#9DC3E6", "#223962", "#E7E6E6"
+        TF = '[$-409]h:mm\\ AM/PM;@'
 
-        for day in sorted(data):
-            if days and day not in days:
-                continue
+        def F(**k):
+            d = {"font_name": "Calibri", "font_size": 11, "align": "center",
+                 "valign": "vcenter", "border": 1}
+            d.update(k)
+            return wb.add_format(d)
+        top = F(bold=True, font_size=14, bg_color=LIGHT)
+        sub = F(bold=True, font_size=14, bg_color=DARK, font_color="#FFFFFF")
+        hashf = F(bold=True, font_size=14, bg_color=HASH, text_wrap=True)
+        hdr = F(bold=True, bg_color=LIGHT)
+        cell = F()
+        pct = F(num_format="0%")
+        tfmt = F(num_format="[h]:mm:ss")
+        hfmt = F(num_format="h:mm;@")
+        dtf = F(num_format=TF)
+        gt_c = F(bold=True, bg_color=LIGHT)
+        gt_c12 = F(bold=True, font_size=12, bg_color=LIGHT)
+        gt_t = F(bold=True, bg_color=LIGHT, num_format="[h]:mm:ss")
+        gt_h = F(bold=True, bg_color=LIGHT, num_format="h:mm;@")
+        gt_p = F(bold=True, bg_color=LIGHT, num_format="0%")
+        gt_d = F(bold=True, bg_color=LIGHT, num_format=TF)
+
+        selected = [d for d in sorted(data) if not days or d in days]
+        for day in selected:
             df = data[day]
-            sname = "جدول %d-%d" % (day.day, day.month)
+            sname = ("ورقة" if len(selected) == 1
+                     else "ورقة %d-%d" % (day.day, day.month))
             ws = wb.add_worksheet(sname)
             w.sheets[sname] = ws
-            ws.right_to_left()
-            ws.set_row(2, 48)
-            ws.set_column(0, 0, 4)
-            ws.set_column(1, 1, 34)
-            ws.set_column(2, 15, 13)
-            ws.set_column(19, 19, 34)
-            ws.set_column(24, 24, 34)
-            ws.set_column(20, 22, 13)
-            ws.set_column(25, 29, 15)
+            # أبعاد الأعمدة مطابقة للقالب
+            widths = {0: 3, 1: 27.43, 2: 14.14, 3: 14.57, 4: 17, 5: 17.86, 6: 20.43,
+                      7: 10.29, 8: 11.14, 9: 20.57, 10: 24.71, 11: 12, 12: 21.14,
+                      13: 14.43, 14: 10.86, 15: 14.57, 18: 3, 19: 27.43, 20: 14.14,
+                      21: 14.57, 22: 12.43, 25: 3, 26: 27.43, 27: 14.14, 28: 14.57,
+                      29: 12.43, 30: 12.71}
+            for c, wd_ in widths.items():
+                ws.set_column(c, c, wd_)
+            ws.set_row(0, 18.75)
+            ws.set_row(1, 18.75)
+            ws.set_row(2, 15)
             wd = AR_DAYS[day.weekday()]
-            ws.write(1, 1, "مجمع اليوم %s %d-%d - الي نهاية الفترة الثانية" % (wd, day.day, day.month), title)
-            ws.write(1, 19, "الفترة الاولي (من بداية اليوم : 01:00)", title)
-            ws.write(1, 24, "الفترة الثانية (01:00: الي نهاية اليوم)", title)
-            H1 = ["#", "اسم المحصل", "المكالمات المغطاة", "المكالمات الناجحة", "نسبة تحقيق الناجحة",
+            first_name = str(df["collector"].iloc[0]).split() if len(df) else []
+            grp = (first_name[0] + " ") if first_name else "STC "
+            n = len(df)
+            gt = 3 + n
+            ws.set_row(gt, 18.75)
+            # الصف 1: عنوان المجموعة
+            ws.merge_range(0, 0, 0, 15, grp, top)
+            ws.merge_range(0, 18, 0, 22, grp, top)
+            ws.merge_range(0, 25, 0, 30, grp, top)
+            # الصف 2
+            ws.merge_range(1, 0, 2, 0, "#", hashf)
+            ws.merge_range(1, 1, 1, 15, "مجمع اليوم %s %d-%d - الي نهاية الفترة الثانية" % (wd, day.day, day.month), sub)
+            ws.merge_range(1, 18, 2, 18, "#", hashf)
+            ws.merge_range(1, 19, 1, 22, "الفترة الاولي (من بداية اليوم : 01:00)", sub)
+            ws.merge_range(1, 25, 2, 25, "#", hashf)
+            ws.merge_range(1, 26, 1, 30, "الفترة الثانية (01:00: الي نهاية اليوم)", sub)
+            H1 = ["اسم المحصل", "المكالمات المغطاة", "المكالمات الناجحة", "نسبة تحقيق الناجحة",
                   "عدد محاولات الاتصال ", "عدد عملاء التواصل الفعلي", "عملاء ردّوا", "عملاء لم يردّوا",
                   "افادات بدون محاولة اتصال", "نسبة تحقيق التغطية (الفعلية )", "وقت المكالمات",
                   "الوقت الكلي (رنين + مكالمة)", "عدد ساعات العمل", "الوقت المهدر", "معدل اهدار الوقت"]
-            H2 = ["#", "اسم المحصل", "المكالمات المغطاة", "المكالمات الناجحة", "وقت اول متابعة"]
-            H3 = ["#", "اسم المحصل", "المكالمات المغطاة", "المكالمات الناجحة", "وقت اول متابعة", "وقت اخر متابعة"]
+            H2 = ["اسم المحصل", "المكالمات المغطاة", "المكالمات الناجحة", "وقت اول متابعة"]
+            H3 = ["اسم المحصل", "المكالمات المغطاة", "المكالمات الناجحة", "وقت اول متابعة", "وقت اخر متابعة"]
             for i, h in enumerate(H1):
-                ws.write(2, i, h, hdr)
+                ws.write(2, 1 + i, h, hdr)
             for i, h in enumerate(H2):
-                ws.write(2, 18 + i, h, hdr)
+                ws.write(2, 19 + i, h, hdr)
             for i, h in enumerate(H3):
-                ws.write(2, 23 + i, h, hdr)
+                ws.write(2, 26 + i, h, hdr)
             r0 = 3
-            n = len(df)
+            sums = {c: 0.0 for c in (2, 5, 6, 7, 8, 9, 11, 12, 13, 20, 27)}
             for i, r in enumerate(df.itertuples(index=False)):
                 row = r0 + i
-                xr = row + 1  # رقم الصف في Excel
+                xr = row + 1
                 cov = r.p1 + r.p2
                 na = int(noatt.get((r.collector, day), 0))
+                sums[2] += cov; sums[5] += r.attempts; sums[6] += r.contacted
+                sums[7] += r.answered; sums[8] += r.contacted - r.answered
+                sums[9] += na; sums[11] += r.talk / 86400.0
+                sums[12] += r.total / 86400.0; sums[13] += r.work_secs / 86400.0
+                sums[20] += r.p1; sums[27] += r.p2
                 ws.write(row, 0, i + 1, cell)
-                ws.write(row, 1, r.collector, name)
+                ws.write(row, 1, r.collector, cell)
                 ws.write_number(row, 2, cov, cell)
                 ws.write_blank(row, 3, None, cell)
-                ws.write_formula(row, 4, '=IF(D%d="","",D%d/%d)' % (xr, xr, SUCCESS_DENOM), pct)
+                ws.write_formula(row, 4, '=IF(D%d="","",D%d/%d)' % (xr, xr, SUCCESS_DENOM), pct, "")
                 ws.write_number(row, 5, r.attempts, cell)
                 ws.write_number(row, 6, r.contacted, cell)
                 ws.write_number(row, 7, r.answered, cell)
                 ws.write_number(row, 8, r.contacted - r.answered, cell)
                 ws.write_number(row, 9, na, cell)
-                ws.write_formula(row, 10, "=G%d/%d" % (xr, COVER_DENOM), pct)
+                ws.write_formula(row, 10, "=G%d/%d" % (xr, COVER_DENOM), pct,
+                                 r.contacted / COVER_DENOM)
                 ws.write_number(row, 11, r.talk / 86400.0, tfmt)
                 ws.write_number(row, 12, r.total / 86400.0, tfmt)
-                ws.write_number(row, 13, r.work_secs / 86400.0, tfmt)
+                ws.write_number(row, 13, r.work_secs / 86400.0, hfmt)
                 ws.write_string(row, 14, _min_to_hm(r.wasted_min), cell)
                 ws.write_number(row, 15, r.waste_rate, pct)
-                # الفترة الأولى
                 ws.write(row, 18, i + 1, cell)
-                ws.write(row, 19, r.collector, name)
+                ws.write(row, 19, r.collector, cell)
                 ws.write_number(row, 20, r.p1, cell)
                 ws.write_blank(row, 21, None, cell)
                 ws.write_datetime(row, 22, r.first.to_pydatetime(), dtf)
-                # الفترة الثانية
-                ws.write(row, 23, i + 1, cell)
-                ws.write(row, 24, r.collector, name)
-                ws.write_number(row, 25, r.p2, cell)
-                ws.write_blank(row, 26, None, cell)
-                ws.write_datetime(row, 27, r.first.to_pydatetime(), dtf)
-                ws.write_datetime(row, 28, r.last.to_pydatetime(), dtf)
-            gt = r0 + n
-            a_, b_ = r0 + 1, r0 + n  # صفوف Excel للمجاميع
+                ws.write(row, 25, i + 1, cell)
+                ws.write(row, 26, r.collector, cell)
+                ws.write_number(row, 27, r.p2, cell)
+                ws.write_blank(row, 28, None, cell)
+                ws.write_datetime(row, 29, r.first.to_pydatetime(), dtf)
+                ws.write_datetime(row, 30, r.last.to_pydatetime(), dtf)
+            a_, b_ = r0 + 1, r0 + n
             def S(col):
                 L = chr(ord("A") + col)
                 return "=SUM(%s%d:%s%d)" % (L, a_, L, b_)
-            ws.write(gt, 0, "", gt_c)
-            ws.write(gt, 1, "Grand Total", gt_n)
-            for col in (2, 5, 6, 7, 8, 9):
-                ws.write_formula(gt, col, S(col), gt_c)
-            ws.write_blank(gt, 3, None, gt_c)
-            ws.write_blank(gt, 10, None, gt_c)
-            ws.write_formula(gt, 11, S(11), gt_t)
-            ws.write_formula(gt, 12, S(12), gt_t)
-            ws.write(gt, 19, "Grand Total", gt_n)
-            ws.write_formula(gt, 20, "=SUM(U%d:U%d)" % (a_, b_), gt_c)
-            ws.write(gt, 24, "Grand Total", gt_n)
-            ws.write_formula(gt, 25, "=SUM(Z%d:Z%d)" % (a_, b_), gt_c)
+            ws.write_blank(gt, 0, None, cell)
+            ws.write(gt, 1, "Grand Total", gt_c)
+            for col in range(2, 16):
+                if col in (2, 5, 6, 7, 8, 9):
+                    ws.write_formula(gt, col, S(col), gt_c, sums[col])
+                elif col in (11, 12):
+                    ws.write_formula(gt, col, S(col), gt_t, sums[col])
+                else:
+                    ws.write_blank(gt, col, None, gt_p if col in (4, 10, 15) else (gt_h if col == 13 else gt_c))
+            ws.write_blank(gt, 18, None, cell)
+            ws.write(gt, 19, "Grand Total", gt_c)
+            ws.write_formula(gt, 20, "=SUM(U%d:U%d)" % (a_, b_), gt_c, sums[20])
+            ws.write_blank(gt, 21, None, gt_c)
+            ws.write_blank(gt, 22, None, gt_d)
+            ws.write_blank(gt, 25, None, cell)
+            ws.write(gt, 26, "Grand Total", gt_c)
+            ws.write_formula(gt, 27, "=SUM(AB%d:AB%d)" % (a_, b_), gt_c12, sums[27])
+            ws.write_blank(gt, 28, None, gt_c12)
+            ws.write_blank(gt, 29, None, gt_d)
+            ws.write_blank(gt, 30, None, gt_d)
         if not wb.worksheets():
             ws = wb.add_worksheet("جدول")
             ws.write(0, 0, "لا توجد بيانات")
