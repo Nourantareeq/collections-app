@@ -966,7 +966,7 @@ def _num(v):
 
 
 # ---------- جدول مؤشرات المحصّلين (كله مبني على مخرجات نفس الحسابات) ----------
-APP_VER = "v18"
+APP_VER = "v19"
 
 
 def ensure_cols(t):
@@ -975,7 +975,7 @@ def ensure_cols(t):
     t = t.copy()
     for c in ("out_n", "in_n", "out_ring", "attempts", "answered", "unanswered",
               "clients_contacted", "clients_answered", "clients_not_answered",
-              "clients_in_activity", "clients_no_attempt", "talk", "covered", "cov_c", "total",
+              "clients_in_activity", "clients_no_attempt", "talk", "covered", "cov_c", "cov_days", "total",
               "period_days", "activity_rows", "افادات بدون محاولة اتصال"):
         if c not in t.columns:
             t[c] = 0
@@ -997,7 +997,7 @@ def ensure_cols(t):
         t["covered_str"] = t["cov_c"].map(_num)
     if "cov_avg_str" not in t.columns:
         t["cov_avg_str"] = [("%.1f" % (c / d)) if d > 0 else "—"
-                            for c, d in zip(t["cov_c"], t["period_days"])]
+                            for c, d in zip(t["cov_c"], t["cov_days"])]
     for c in ("talk_hms", "work_hms", "ring_hms", "total_hms"):
         if c not in t.columns:
             t[c] = "—"
@@ -1030,7 +1030,18 @@ def metrics_table(daily, total, pdata, summary):
             cov_c=("cov_c", "sum"),
             period_days=("date", "nunique")).reset_index()
         t = t.merge(g, on="collector", how="left")
-    for c in ("wasted_min", "work_secs", "covered", "cov_c", "period_days"):
+    # التغطية: نفس عمود العملاء المتصل بهم اليومي (clients_contacted في daily)
+    dd_ = daily.copy()
+    dd_["_c"] = pd.to_numeric(dd_["clients_contacted"], errors="coerce").fillna(0)
+    dd_["_a"] = pd.to_numeric(dd_["activity_rows"], errors="coerce").fillna(0)
+    gg_ = dd_[(dd_["_c"] > 0) | (dd_["_a"] > 0)].groupby("collector").agg(
+        cov_c2=("_c", "sum"), cov_days=("date", "nunique")).reset_index()
+    t = t.merge(gg_, on="collector", how="left")
+    if "cov_c" in t.columns:
+        t = t.drop(columns=["cov_c"])
+    t["cov_c"] = t["cov_c2"]
+    t = t.drop(columns=["cov_c2"])
+    for c in ("wasted_min", "work_secs", "covered", "cov_c", "cov_days", "period_days"):
         if c not in t.columns:
             t[c] = 0
         t[c] = pd.to_numeric(t[c], errors="coerce").fillna(0)
@@ -1063,7 +1074,7 @@ def metrics_table(daily, total, pdata, summary):
         for a, w in zip(t["attempts"], t["work_secs"])]
     t["coverage_pct"] = [
         (c / (COVER_DENOM * d)) if d > 0 else float("nan")
-        for c, d in zip(t["cov_c"], t["period_days"])]
+        for c, d in zip(t["cov_c"], t["cov_days"])]
     t["waste_rate"] = [
         (w / (s / 60.0)) if s > 0 else float("nan")
         for w, s in zip(t["wasted_min"], t["work_secs"])]
@@ -1078,7 +1089,7 @@ def metrics_table(daily, total, pdata, summary):
     t["waste_str"] = t["waste_rate"].map(_pct)
     t["coverage_str"] = t["coverage_pct"].map(_pct)
     t["cov_avg_str"] = [("%.1f" % (c / d)) if d > 0 else "—"
-                        for c, d in zip(t["cov_c"], t["period_days"])]
+                        for c, d in zip(t["cov_c"], t["cov_days"])]
     t["covered_str"] = t["cov_c"].map(_num)
     t["cph_str"] = t["calls_per_hour"].map(
         lambda v: "—" if pd.isna(v) else "%.1f" % v)
@@ -1239,7 +1250,7 @@ def daily_frame(enriched, cleaned):
 TEAM_COL = "Team"
 ALL_TEAMS = "كل الفرق"
 ALL_SECTIONS = "كل الأقسام"
-SECTIONS = ['تغطية العملاء وحالة الرد', 'إهدار الوقت وعدد المحاولات', 'المحاولات يوم بيوم', 'وقت الرنين ووقت المكالمات', 'التغطية اليومية وسرعة الاتصال', 'ملخص الفترة بالأرقام']
+SECTIONS = ['تغطية العملاء وحالة الرد', 'إهدار الوقت وعدد المحاولات', 'وقت الرنين ووقت المكالمات', 'التغطية اليومية وسرعة الاتصال', 'المحاولات يوم بيوم', 'ملخص الفترة بالأرقام']
 
 
 def team_series(act):
@@ -1882,21 +1893,6 @@ def main():
                       ("clients_contacted", "العملاء المتصل بهم")]))
             st.markdown('<div class="note">= إجمالي المحاولات ÷ العملاء المتصل بهم.</div>',
                         unsafe_allow_html=True)
-    if _show('المحاولات يوم بيوم'):
-        # ---------- يوم بيوم ----------
-        st.markdown('<div class="sec">المحاولات يوم بيوم</div>',
-                    unsafe_allow_html=True)
-        dl = daily_frame(res["enriched"], res["cleaned"])
-        _chart(ranked_bars(
-            dl, "تم الرد / لم يتم الرد لكل يوم", series=[
-                ("answered", "تم الرد", BLUES[1]),
-                ("unanswered", "لم يتم الرد", BLUES[3])],
-            label_fn=lambda r: r["attempts_str"],
-            tips=[("attempts_str", "إجمالي المحاولات"),
-                  ("clients_no_attempt", "عملاء بدون محاولة")],
-            sort_field="name", sort_order="ascending",
-            height=int(min(280, 110 + 40 * max(len(dl), 1))),
-            seg_labels=True, bar_size=34))
     if _show('وقت الرنين ووقت المكالمات'):
         # ---------- الصف الثالث: الرنين ووقت المكالمة ----------
         st.markdown('<div class="sec">وقت الرنين ووقت المكالمات</div>',
@@ -1950,7 +1946,7 @@ def main():
                 tips=[("coverage_str", "نسبة التغطية"),
                       ("covered_str", "مجموع عملاء التواصل الفعلي (مميزين في كل يوم)"),
                       ("cov_avg_str", "متوسط عملاء التواصل الفعلي في اليوم"),
-                      ("period_days", "أيام العمل")]))
+                      ("cov_days", "أيام العمل")]))
             st.markdown('<div class="note">التغطية = عدد عملاء التواصل الفعلي (بدون تكرار) '
                         'اللي المحصّل اتصل بيهم في اليوم ÷ 150، ثم المتوسط على أيام العمل. '
                         'الخط الأحمر هو الهدف (150 عميل = 100%).</div>', unsafe_allow_html=True)
@@ -1962,6 +1958,21 @@ def main():
                       ("work_hms", "ساعات العمل")]))
             st.markdown('<div class="note">ساعات العمل = من أول افادة لآخر افادة في اليوم.</div>',
                         unsafe_allow_html=True)
+    if _show('المحاولات يوم بيوم'):
+        # ---------- يوم بيوم ----------
+        st.markdown('<div class="sec">المحاولات يوم بيوم</div>',
+                    unsafe_allow_html=True)
+        dl = daily_frame(res["enriched"], res["cleaned"])
+        _chart(ranked_bars(
+            dl, "تم الرد / لم يتم الرد لكل يوم", series=[
+                ("answered", "تم الرد", BLUES[1]),
+                ("unanswered", "لم يتم الرد", BLUES[3])],
+            label_fn=lambda r: r["attempts_str"],
+            tips=[("attempts_str", "إجمالي المحاولات"),
+                  ("clients_no_attempt", "عملاء بدون محاولة")],
+            sort_field="name", sort_order="ascending",
+            height=int(min(280, 110 + 40 * max(len(dl), 1))),
+            seg_labels=True, bar_size=34))
     if _show('ملخص الفترة بالأرقام'):
         # ---------- ملخص الفترة ----------
         st.markdown('<div class="sec">ملخص الفترة بالأرقام</div>',
