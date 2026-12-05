@@ -966,7 +966,7 @@ def _num(v):
 
 
 # ---------- جدول مؤشرات المحصّلين (كله مبني على مخرجات نفس الحسابات) ----------
-APP_VER = "v19"
+APP_VER = "v19b"
 
 
 def ensure_cols(t):
@@ -1785,7 +1785,7 @@ def main():
 
     try:
         with st.spinner("جاري تحليل البيانات..."):
-            res = compute_all(act_b, phones_b, calls_b, calls_name, team)
+            res = compute_all(act_b, phones_b, calls_b, calls_name, team, ver=APP_VER)
     except Exception as _e:
         st.markdown('<div class="vbox"><div class="vtitle">✗ حصلت مشكلة في قراءة '
                     'الملفات</div><div class="vline">%s</div></div>'
