@@ -632,6 +632,7 @@ def period_table_data(cleaned, act, num2clients):
         for coll, g in gd.groupby("collector", sort=True):
             p1 = g[g["period"] == 1]["client"].nunique()
             p2 = g[g["period"] == 2]["client"].nunique()
+            cov_day = g["client"].nunique()  # عملاء مميزون في اليوم كله
             first, last = g["_ts"].min(), g["_ts"].max()
             work_h = (last - first).total_seconds() / 3600.0
             key = (coll, day)
@@ -641,7 +642,7 @@ def period_table_data(cleaned, act, num2clients):
                 return int(d[col]) if d is not None and pd.notna(d[col]) else 0
             wasted = _wasted_minutes(g["_ts"].tolist())
             rows.append({
-                "collector": coll, "p1": p1, "p2": p2,
+                "collector": coll, "p1": p1, "p2": p2, "cov_day": cov_day,
                 "attempts": v("attempts"), "contacted": v("clients_contacted"),
                 "answered": v("clients_answered"),
                 "talk": v("talk"), "total": v("total"),
@@ -972,7 +973,7 @@ def metrics_table(daily, total, pdata, summary):
             rows.append({"collector": r.collector, "date": day,
                          "wasted_min": float(r.wasted_min),
                          "work_secs": float(r.work_secs),
-                         "covered": int(r.p1 + r.p2)})
+                         "covered": int(r.cov_day)})
     if rows:
         w = pd.DataFrame(rows)
         g = w.groupby("collector").agg(
@@ -1021,6 +1022,9 @@ def metrics_table(daily, total, pdata, summary):
     t["avg_ring_str"] = t["avg_ring"].map(_mmss)
     t["waste_str"] = t["waste_rate"].map(_pct)
     t["coverage_str"] = t["coverage_pct"].map(_pct)
+    t["cov_avg_str"] = [("%.1f" % (c / d)) if d > 0 else "—"
+                        for c, d in zip(t["covered"], t["period_days"])]
+    t["covered_str"] = t["covered"].map(_num)
     t["cph_str"] = t["calls_per_hour"].map(
         lambda v: "—" if pd.isna(v) else "%.1f" % v)
     t["answer_str"] = t["answer_rate"].map(_pct)
@@ -1036,7 +1040,7 @@ def trend_data(pdata):
     for day, d in sorted(pdata.items()):
         for r in d.itertuples(index=False):
             rows.append({"date": str(day), "name": short_name(r.collector),
-                         "pct": (r.p1 + r.p2) / float(COVER_DENOM),
+                         "pct": r.cov_day / float(COVER_DENOM),
                          "p1": int(r.p1), "p2": int(r.p2)})
     return pd.DataFrame(rows, columns=["date", "name", "pct", "p1", "p2"])
 
@@ -1808,10 +1812,12 @@ def main():
             t, "متوسط نسبة التغطية اليومية (المغطى ÷ 150)",
             value_col="coverage_pct", label_fn=lambda r: r["coverage_str"],
             tips=[("coverage_str", "نسبة التغطية"),
-                  ("covered", "المغطى (ف1 + ف2)"),
+                  ("covered_str", "مجموع العملاء المغطّين (مميزين في كل يوم)"),
+                  ("cov_avg_str", "متوسط العملاء المغطّين في اليوم"),
                   ("period_days", "أيام العمل")]))
-        st.markdown('<div class="note">التغطية = عدد العملاء المغطى في اليوم ÷ 150، '
-                    'متوسط على أيام العمل.</div>', unsafe_allow_html=True)
+        st.markdown('<div class="note">التغطية = عدد العملاء المميزين (بدون تكرار) '
+                    'اللي المحصّل غطّاهم في اليوم ÷ 150، ثم المتوسط على أيام العمل. '
+                    'مش بالمحاولات.</div>', unsafe_allow_html=True)
     with r5c2:
         _chart(ranked_bars(
             t, "متوسط محاولات الاتصال في ساعة العمل",
