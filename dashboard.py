@@ -470,6 +470,12 @@ def collector_performance(cleaned, act, num2clients):
         ct, on="collector", how="outer")
     total["active_days"] = total["collector"].map(days).fillna(0).astype(int)
     total["clients_no_attempt"] = total["collector"].map(no_attempt_counts).fillna(0).astype(int)
+    # رنين الصادر فقط (بدون السكربت وبدون الوارد): مجموع الثواني وعدد المكالمات
+    _o = matched[matched["kind"] == "out"].drop_duplicates(["call_id", "collector"])
+    _og = _o.groupby("collector").agg(out_ring=("ring", "sum"),
+                                      out_n=("call_id", "size"))
+    total["out_ring"] = total["collector"].map(_og["out_ring"]).fillna(0).astype(int)
+    total["out_n"] = total["collector"].map(_og["out_n"]).fillna(0).astype(int)
 
     for df in (daily, total):
         for col in ["attempts", "answered", "unanswered", "ring", "talk", "total",
@@ -992,8 +998,9 @@ def metrics_table(daily, total, pdata, summary):
 
     # مؤشرات مشتقة: قسمة أرقام موجودة أصلاً (بدون تغيير أي تعريف)
     t["avg_ring"] = [
-        (r / a) if a else float("nan")
-        for r, a in zip(t["ring"], t["answered"])]
+        (r / n) if n else float("nan")
+        for r, n in zip(t["out_ring"], t["out_n"])]
+    t["out_ring_hms"] = t["out_ring"].map(lambda v: _fmt_hms(int(v)))
     t["calls_per_hour"] = [
         (a / (w / 3600.0)) if w > 0 else float("nan")
         for a, w in zip(t["attempts"], t["work_secs"])]
@@ -1067,7 +1074,7 @@ def _short_name(n, limit=19):
 
 def ranked_bars(df, title, series=None, value_col=None, label_fn=None,
                 tips=(), name_col="name", height=330, sort_field=None,
-                sort_order="descending"):
+                sort_order="descending", right=1.16):
     """أعمدة أفقية مرتّبة، واسم المحصّل جوه مساحة الرسم على الشمال
     (من غير محور رأسي، فالأسماء بتبان على أي عرض شاشة)."""
     d = df.copy()
@@ -1081,7 +1088,7 @@ def ranked_bars(df, title, series=None, value_col=None, label_fn=None,
     if not len(d):
         return _empty(title, height)
     vmax = float(d["_tot"].max()) or 1.0
-    dmin, dmax = -0.62 * vmax, 1.16 * vmax
+    dmin, dmax = -0.62 * vmax, right * vmax
     sf = sort_field or "_tot"
     y = alt.Y("%s:N" % name_col, title=None,
               sort=alt.SortField(field=sf, order=sort_order), axis=None)
@@ -1095,6 +1102,9 @@ def ranked_bars(df, title, series=None, value_col=None, label_fn=None,
         frames = []
         for i, (col, lbl, _c) in enumerate(series):
             f = d[[name_col, col]].rename(columns={col: "_val"})
+            for tf, _tl in tips:
+                if tf not in f.columns:
+                    f[tf] = d[tf].values
             f["_ser"] = lbl
             f["_ord"] = i
             frames.append(f)
@@ -1673,12 +1683,16 @@ def main():
     # ---------- الجزء الأول: العملاء المتصل بهم والردود ----------
     st.markdown('<div class="sec">العملاء المتصل بهم والردود</div>',
                 unsafe_allow_html=True)
-    _chart(dual_bars(
-        t, "عملاء تم الرد / عملاء لم يتم الرد لكل محصّل",
-        [("clients_answered", "عملاء تم الرد", BLUES[1]),
-         ("clients_not_answered", "عملاء لم يتم الرد", BLUES[3])],
-        tips=[("clients_contacted", "العملاء المتصل بهم")],
-        sort_col="clients_contacted"))
+    _rh = max(330, 44 * len(t) + 30)
+    _chart(ranked_bars(
+        t, "عملاء تم الرد / لم يتم الرد لكل محصّل",
+        series=[("clients_answered", "عملاء تم الرد", BLUES[1]),
+                ("clients_not_answered", "عملاء لم يتم الرد", BLUES[3])],
+        label_fn=lambda r: "تم الرد %s · لم يتم الرد %s" % (
+            _num(r["clients_answered"]), _num(r["clients_not_answered"])),
+        tips=[("clients_contacted", "العملاء المتصل بهم"),
+              ("clients_ratio", "تم الرد من المتصل بهم")],
+        right=2.2))
     r2c1, r2c2 = st.columns(2, gap="medium")
     with r2c1:
         _chart(dual_bars(
@@ -1687,13 +1701,13 @@ def main():
              ("clients_no_attempt", "عملاء بدون محاولة اتصال", BLUES[3])],
             tips=[("activity_rows", "عدد الافادات"),
                   ("clients_in_activity", "عملاء في النشاط")],
-            sort_col="افادات بدون محاولة اتصال"))
+            sort_col="افادات بدون محاولة اتصال", height=_rh))
     with r2c2:
         _chart(ranked_bars(
             t, "العملاء المتصل بهم لكل محصّل", value_col="clients_contacted",
             label_fn=lambda r: _num(r["clients_contacted"]),
             tips=[("clients_contacted", "العملاء المتصل بهم"),
-                  ("clients_in_activity", "عملاء في النشاط")]))
+                  ("clients_in_activity", "عملاء في النشاط")], height=_rh))
     r3c1, r3c2 = st.columns(2, gap="medium")
     with r3c1:
         _chart(ranked_bars(
@@ -1721,7 +1735,7 @@ def main():
                   ("wasted_hms", "الوقت المهدر"),
                   ("work_hms", "ساعات العمل")]))
         st.markdown('<div class="note">معدل الإهدار = الوقت المهدر ÷ وقت ساعات العمل '
-                    '(من أول افادة لآخر افادة في اليوم، بنفس قاعدة جدول الفترات).</div>',
+                    '(من أول افادة لآخر افادة في اليوم).</div>',
                     unsafe_allow_html=True)
     with r1c2:
         _chart(ranked_bars(
@@ -1738,16 +1752,18 @@ def main():
     r4c1, r4c2 = st.columns(2, gap="medium")
     with r4c1:
         _chart(ranked_bars(
-            t, "متوسط وقت الرنين لكل مكالمة مُجابة (تقريبي)",
+            t, "متوسط وقت الرنين لكل مكالمة صادرة (المُجابة وغير المُجابة)",
             value_col="avg_ring", label_fn=lambda r: r["avg_ring_str"],
             tips=[("avg_ring_str", "متوسط الرنين"),
-                  ("ring_hms", "إجمالي الرنين"),
-                  ("answered", "مكالمات مُجابة")]))
-        st.markdown('<div class="note">المحصّل بدون مكالمات مُجابة مش بيظهر في الرسم.</div>',
+                  ("out_ring_hms", "إجمالي رنين الصادر"),
+                  ("out_n", "مكالمات صادرة")]))
+        st.markdown('<div class="note">متوسط الرنين = مجموع وقت الرنين لكل المكالمات '
+                    'الصادرة (اللي رد عليها واللي ما رد) ÷ عدد المكالمات الصادرة. '
+                    'مكالمات السكربت والوارد مش محسوبة.</div>',
                     unsafe_allow_html=True)
     with r4c2:
         _chart(ranked_bars(
-            t, "وقت المكالمة لكل محصّل", value_col="talk",
+            t, "وقت المكالمات لكل محصّل", value_col="talk",
             label_fn=lambda r: r["talk_hms"],
             tips=[("talk_hms", "وقت المكالمة"), ("ring_hms", "وقت الرنين"),
                   ("total_hms", "الوقت الكلي")]))
