@@ -25,6 +25,7 @@ COL_ATT = "عدد محاولات الاتصال (صادر)"
 COL_ANS = "عدد المكالمات المردود عليها"
 COL_UNANS = "عدد غير المردود عليها"
 COL_TOT = "إجمالي مدة المكالمات"
+COL_RING = "وقت الرنين"
 COL_MAX = "أطول مكالمة"
 COL_INB = "مكالمات واردة من العميل"
 COL_ACTUAL = "مكالمة فعلية؟"
@@ -32,7 +33,7 @@ COL_ATTEMPT = "محاولة اتصال؟"
 COL_SUCCESS = "المكالمات الناجحة"
 COL_REPLY = "حالة الرد"
 COL_NOATT = "افادات بدون محاولة اتصال"
-ADDED_COLS = [COL_ATT, COL_ANS, COL_UNANS, COL_TOT, COL_MAX,
+ADDED_COLS = [COL_ATT, COL_ANS, COL_UNANS, COL_TOT, COL_RING, COL_MAX,
               COL_INB, COL_ACTUAL, COL_ATTEMPT, COL_SUCCESS, COL_REPLY, COL_NOATT]
 
 SCRIPT_NOTE = "Call Script auto-call"
@@ -141,6 +142,7 @@ def clean_calls(calls, num2clients):
             "Note": note,
             "kind": kind,
             "talk": talk_secs(r["Talking"]),
+            "ring": ring_secs(r["Ringing"]),
             "date": pd.to_datetime(r["Call Time"]).date(),
         })
     return pd.DataFrame(rows)
@@ -148,7 +150,7 @@ def clean_calls(calls, num2clients):
 
 # ---------- التجميع لكل (عميل, يوم) ----------
 def aggregate(cleaned):
-    cols = ["client", "date", "att", "ans", "unans", "tot", "mx", "inb", "inans"]
+    cols = ["client", "date", "att", "ans", "unans", "tot", "rng", "mx", "inb", "inans"]
     if len(cleaned) == 0:
         return pd.DataFrame(columns=cols)
     cl = cleaned.rename(columns={"Debtor(s)": "debtors"})
@@ -156,8 +158,9 @@ def aggregate(cleaned):
     for r in cl.itertuples(index=False):
         for c in r.debtors.split(","):
             if c:
-                recs.append((c, r.date, r.kind, r.Status, r.talk))
-    df = pd.DataFrame(recs, columns=["client", "date", "kind", "status", "talk"])
+                recs.append((c, r.date, r.kind, r.Status, r.talk, r.ring))
+    df = pd.DataFrame(recs, columns=["client", "date", "kind", "status", "talk",
+                                     "ring"])
     if len(df) == 0:
         return pd.DataFrame(columns=cols)
 
@@ -172,6 +175,8 @@ def aggregate(cleaned):
             "ans": ans_mask.sum(),
             "unans": (out_mask & (x["status"] != "Answered")).sum(),
             "tot": x.loc[ans_mask, "talk"].sum(),
+            # وقت الرنين لنفس المكالمات المحسوبة في tot (نفس الماسك)
+            "rng": x.loc[ans_mask, "ring"].sum(),
             "mx": x.loc[ans_mask, "talk"].max() if ans_mask.any() else 0,
             # الوارد بالأرجل: Inbound + Inbound Queue
             "inb": x["kind"].isin(["in", "inq"]).sum(),
@@ -189,12 +194,13 @@ def enrich_activity(act, agg):
     act["_client"] = act["Debtor"].map(client_id)
     m = act.merge(agg, left_on=["_client", "_date"], right_on=["client", "date"],
                   how="left")
-    for c in ["att", "ans", "unans", "tot", "mx", "inb", "inans"]:
+    for c in ["att", "ans", "unans", "tot", "rng", "mx", "inb", "inans"]:
         m[c] = m[c].fillna(0).astype(int)
     m[COL_ATT] = m["att"]
     m[COL_ANS] = m["ans"]
     m[COL_UNANS] = m["unans"]
     m[COL_TOT] = m["tot"].map(fmt_dur)
+    m[COL_RING] = m["rng"].map(fmt_dur)
     m[COL_MAX] = m["mx"].map(fmt_dur)
     m[COL_INB] = m["inb"]
     m[COL_ACTUAL] = ["مكالمة فعلية" if (a > 0 or ia > 0) else "لا يوجد مكالمة فعلية"
@@ -210,7 +216,7 @@ def enrich_activity(act, agg):
     m[COL_NOATT] = ["بدون محاولة اتصال" if (t == 0 and i == 0) else "فيه محاولة"
                     for t, i in zip(m["att"], m["inb"])]
     m = m.drop(columns=["_date", "_client", "client", "date",
-                        "att", "ans", "unans", "tot", "mx", "inb", "inans"])
+                        "att", "ans", "unans", "tot", "rng", "mx", "inb", "inans"])
     return m
 
 
