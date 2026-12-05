@@ -17,7 +17,7 @@
 """
 
 # ======================================================================
-# خط المعالجة — منقول بالحرف من app.py (نسخة v7 بعمود وقت الرنين)
+# خط المعالجة الأصلي (منقول بالحرف من app.py — نسخة v7 بعمود وقت الرنين)
 # ======================================================================
 import io
 import re
@@ -846,6 +846,7 @@ def build_activity_daily_chart(enriched, cleaned):
 # قسم العرض: لوحة بيضاء بألوان أزرق (بدون أي تعديل على الحسابات فوق)
 # ======================================================================
 import base64
+import html
 
 import altair as alt
 import streamlit as st
@@ -899,6 +900,29 @@ h2, h3, h4 { color:#0B2E59 !important; font-weight:700 !important; }
 [data-testid="stDataFrame"] { border:1px solid #DEEBF7; border-radius:12px; }
 [data-testid="stExpander"] details { border:1px solid #DEEBF7; border-radius:12px; background:#FFFFFF; }
 [data-testid="stExpander"] summary { font-weight:600; color:#1F4E79; }
+.ok { color:#1E7B34; font-weight:700; font-size:.8rem; margin-top:4px; text-align:right; }
+.bad { color:#A5281B; font-weight:700; font-size:.8rem; margin-top:4px; text-align:right; }
+.vbox { background:#FFF9F8; border:1px solid #F3C6C6; border-right:5px solid #C0392B;
+        border-radius:12px; padding:12px 14px; margin:12px 0 14px; }
+.vtitle { font-weight:700; color:#A5281B; font-size:.98rem; margin-bottom:6px; }
+.vline { color:#0B2E59; font-size:.88rem; margin:4px 0; line-height:1.6; }
+.vsub { font-weight:700; color:#1F4E79; font-size:.9rem; margin:12px 0 6px;
+        border-right:4px solid #9DC3E6; padding-right:8px; }
+.vgrid { display:flex; flex-wrap:wrap; gap:7px; margin:2px 0 2px; }
+.vcell { background:#FFFFFF; border:1px solid #DEEBF7; border-radius:10px;
+        padding:5px 9px; min-width:0; max-width:100%; }
+.vcol { display:block; font-size:.76rem; font-weight:700; color:#1F4E79; }
+.vex { display:block; font-size:.74rem; color:#5B7A99; direction:ltr;
+        text-align:right; margin-top:2px; word-break:break-word; }
+.vhint { font-size:.76rem; color:#5B7A99; margin-top:6px; line-height:1.7; }
+.vtech { font-size:.68rem; color:#9AA9B8; direction:ltr; text-align:left;
+        margin-top:6px; word-break:break-word; }
+@media (max-width: 640px) {
+  .block-container { padding-top:3.6rem !important; }
+  .hdr { gap:12px; }
+  .hdr img { height:66px; }
+  .hdr-t { font-size:1.32rem; }
+}
 </style>
 """
 
@@ -1107,6 +1131,47 @@ def daily_frame(enriched, cleaned):
     return out
 
 
+# ---------- الفرق / Team Leader ----------
+TEAM_COL = "Team"
+ALL_TEAMS = "كل الفرق"
+
+
+def team_series(act):
+    """قيمة الفريق لكل صف من عمود Team نفسه (مفيش استنتاج من اسم المحصّل)."""
+    if TEAM_COL not in act.columns:
+        return pd.Series([""] * len(act), index=act.index), "none"
+    ser = act[TEAM_COL].astype(str).str.strip()
+    ser = ser.where(~ser.str.lower().isin(["", "nan", "none", "nat"]), "")
+    return ser, "column"
+
+
+def team_options(act):
+    """(قائمة الفرق, عدد الصفوف بدون فريق, مصدر الفريق)."""
+    ser, src = team_series(act)
+    if src == "none":
+        return [], 0, src
+    vals = sorted(v for v in pd.unique(ser) if isinstance(v, str) and v)
+    blank = int((ser == "").sum())
+    return vals, blank, src
+
+
+def filter_team(act, team):
+    """صفوف الفريق المختار فقط. "كل الفرق" = الشيت كله (بما فيه صفوف بدون فريق)."""
+    if not team or team == ALL_TEAMS:
+        return act
+    ser, _ = team_series(act)
+    return act[ser == team].reset_index(drop=True)
+
+
+def team_info(act, team):
+    """(عدد المحصّلين, نص وصفي) للفريق المختار."""
+    if not team or team == ALL_TEAMS:
+        return 0, ""
+    sub = filter_team(act, team)
+    n = int(sub[COLLECTOR_COL].nunique()) if COLLECTOR_COL in sub.columns else 0
+    return n, "%s · %d محصّل" % (team, n)
+
+
 # ---------- الرأس والمؤشرات ----------
 def _logo_uri():
     here = Path(__file__).parent
@@ -1122,19 +1187,25 @@ def _logo_uri():
     return None
 
 
-def header_html():
+def header_html(team_label=None):
     uri = _logo_uri()
     logo = ('<img src="%s" alt="Ejada"/>' % uri) if uri else \
         '<div class="hdr-ph">شعار الشركة</div>'
+    sub = "لوحة مقارنة أداء المحصّلين · النشاط والمكالمات"
+    if team_label:
+        sub = "الفريق المختار: %s" % team_label
     return (
         '<div class="hdr">%s'
         '<div class="hdr-txt">'
         '<div class="hdr-t">نظام متابعة مكالمات المحصلين</div>'
-        '<div class="hdr-s">لوحة مقارنة أداء المحصّلين · النشاط والمكالمات</div>'
-        '</div></div>' % logo)
+        '<div class="hdr-s">%s</div>'
+        '</div></div>' % (logo, sub))
 
 
 def kpi_html(t):
+    wm = float(t["wasted_min"].sum())
+    ws = float(t["work_secs"].sum())
+    rate = (wm / (ws / 60.0)) if ws > 0 else float("nan")
     items = [
         ("عدد المحصّلين", "{:,}".format(len(t))),
         ("إجمالي المحاولات (صادر ووارد)", _num(t["attempts"].sum())),
@@ -1142,6 +1213,7 @@ def kpi_html(t):
         ("عملاء ردّوا (مجموع المحصّلين)", _num(t["clients_answered"].sum())),
         ("وقت المكالمات", _fmt_hms(int(t["talk"].sum()))),
         ("الوقت المهدر", _min_to_hm(t["wasted_min"].sum())),
+        ("معدل إهدار الوقت (كل المحصّلين)", _pct(rate)),
     ]
     cards = "".join('<div class="kpi"><div class="kpi-v">%s</div>'
                     '<div class="kpi-l">%s</div></div>' % (v, l) for l, v in items)
@@ -1155,14 +1227,278 @@ def _chart(chart, height=None):
         st.altair_chart(chart, use_container_width=True)
 
 
-# ---------- بناء كل البيانات (مُخزّنة مؤقتاً على محتوى الملفات) ----------
+# ---------- التحقق من صحة الملفات المرفوعة (data validation) ----------
+# الأعمدة المطلوبة مشتقّة من الكود نفسه:
+#   شيت النشاط: enrich_activity / missing_map_view / collector_performance /
+#                period_table_data بيقروا Created on و Debtor و Debitor Name و
+#                Created by. عمود Team اختياري (بيستخدمه فلتر الفرق بس).
+#   شيت الأرقام: build_phone_map بيدور على أوراق فيها Phone و Debitor.
+#   ملف المكالمات: clean_calls بيقرأ Call Time و Direction و Status و From و To
+#                و Call Activity Details و Talking و Ringing.
+ACT_COLS = [
+    ("Team", False, "STC II Mawada"),
+    ("Created by", True, "STC II Mawada II روان عبدالعزيز"),
+    ("Notes", False, "متابعة"),
+    ("Created on", True, "2026-11-30 09:14:00"),
+    ("Portfolio Type", False, "STC"),
+    ("Debitor Name", True, "شركة المثال للتجارة"),
+    ("Debtor", True, "1023456"),
+    ("Account Number", False, "1023456"),
+    ("Claim", False, "1250.00"),
+    ("Amount", False, "1250.00"),
+    ("Main State", False, "قيد المتابعة"),
+    ("Sub State", False, "وعد بالسداد"),
+]
+PHONES_COLS = [
+    ("Phone", True, "0551234567"),
+    ("Debitor", True, "1023456"),
+]
+CALLS_COLS = [
+    ("Call Time", True, "2026-11-30 09:14:22"),
+    ("Direction", True, "Outbound"),
+    ("Status", True, "Answered"),
+    ("From", True, "0551112233"),
+    ("To", True, "0551234567"),
+    ("Call Activity Details", True, "Dialed: (0551234567)"),
+    ("Talking", True, "0:02:15"),
+    ("Ringing", True, "0:00:12"),
+]
+
+ACT_HINTS = [
+    "عمود Team اختياري: لو مش موجود، فلتر الفرق بيختفي والأرقام بتتحسب لكل "
+    "المحصّلين من غير أي رسالة خطأ.",
+    "أي عمود زيادة بيتحفظ زي ما هو في ملف الإكسل الناتج، مش بيأثر على الحسابات.",
+    "Created on لازم يكون تاريخ ووقت (مثال 2026-11-30 09:14:00)، و Debtor رقم "
+    "العميل بنفس الشكل اللي في شيت الأرقام.",
+]
+PHONES_HINTS = [
+    "المهم إن فيه ورقة واحدة على الأقل فيها العمودين Phone و Debitor مع بعض؛ "
+    "اسم الورقة مش مهم، والتطبيق بيقرأ كل الأوراق اللي فيها العمودين دول.",
+    "Phone بيتطبع لآخر 9 أرقام (05xxxxxxxx و +9665xxxxxxxx الاتنين شغالين).",
+    "Debitor لازم يكون نفس رقم Debtor اللي في شيت النشاط، وإلا العميل هيطلع "
+    "\"بدون أرقام في الشيت\".",
+]
+CALLS_HINTS = [
+    "Direction لازم يكون واحد من: Outbound / Inbound / Inbound Queue.",
+    "Talking و Ringing بصيغة h:mm:ss (مثال 0:02:15). Call Time لازم يكون تاريخ ووقت.",
+    "بيشتغل CSV و XLSX. لو xlsx، بيقرأ الورقة اللي اسمها فيه call_reports، "
+    "وإلا أول ورقة.",
+]
+
+
+def _near_name(cols, name):
+    """عمود موجود بنفس الاسم بس بمسافات أو حروف مختلفة."""
+    for c in cols:
+        s = str(c)
+        if s != name and s.strip().lower() == name.strip().lower():
+            return s
+    return None
+
+
+def _date_bad(ser):
+    """عدد الصفوف اللي فيها قيمة مش فاضية ومش تاريخ (بتوقف التطبيق)."""
+    s = ser.astype(str).str.strip()
+    mask = ~s.isin(["", "nan", "None", "NaT", "nat"])
+    if not mask.any():
+        return 0, ""
+    try:
+        parsed = pd.to_datetime(s.where(mask), errors="coerce", format="mixed")
+    except Exception:  # pragma: no cover - نسخ pandas القديمة
+        parsed = pd.Series([pd.NaT] * len(s), index=s.index)
+    bad = mask & parsed.isna()
+    ex = str(s[bad].iloc[0]) if bad.any() else ""
+    return int(bad.sum()), ex
+
+
 @st.cache_data(show_spinner=False)
-def compute_all(act_b, phones_b, calls_b, calls_name):
+def check_activity(b, fname):
+    out = {"key": "act", "file": fname, "spec": ACT_COLS, "hints": ACT_HINTS,
+           "rows": 0, "missing": [], "warn": [], "err": "", "ok": False,
+           "label": ""}
+    try:
+        df = pd.read_excel(io.BytesIO(b), dtype=str)
+    except Exception as e:
+        out["err"] = ("مش قادر أقرأ الملف كـ Excel — اتأكدي إنه ملف xlsx حقيقي "
+                      "(مش CSV أو ملف تاني بامتداد xlsx).")
+        out["tech"] = html.escape(str(e))
+        return out
+    cols = [str(c) for c in df.columns]
+    out["missing"] = [c for c, req, _ in ACT_COLS if req and c not in cols]
+    for c, req, _ in ACT_COLS:
+        if req and c not in cols:
+            near = _near_name(cols, c)
+            if near:
+                out["warn"].append(
+                    'فيه عمود اسمه "%s" قريب من "%s" بس مش مطابق — لازم يتسمى '
+                    'بالظبط "%s" (من غير مسافات زيادة).'
+                    % (html.escape(near), html.escape(c), html.escape(c)))
+    out["rows"] = int(len(df))
+    if not out["missing"] and "Created on" in cols:
+        nbad, ex = _date_bad(df["Created on"])
+        if nbad:
+            out["err"] = ("عمود Created on فيه %s صف بقيمة مش تاريخ (مثال: %s) — "
+                          "خليها تاريخ ووقت أو سيبها فاضية."
+                          % (_num(nbad), html.escape(ex)))
+    out["ok"] = (not out["missing"]) and (not out["err"]) and out["rows"] > 0
+    out["label"] = "الملف سليم · %s صف" % _num(out["rows"])
+    return out
+
+
+@st.cache_data(show_spinner=False)
+def check_phones(b, fname):
+    out = {"key": "phones", "file": fname, "spec": PHONES_COLS,
+           "hints": PHONES_HINTS, "rows": 0, "missing": [], "warn": [],
+           "err": "", "ok": False, "label": ""}
+    try:
+        sheets = pd.read_excel(io.BytesIO(b), sheet_name=None, dtype=str)
+    except Exception as e:
+        out["err"] = ("مش قادر أقرأ الملف كـ Excel — اتأكدي إنه ملف xlsx حقيقي "
+                      "(مش CSV أو ملف تاني بامتداد xlsx).")
+        out["tech"] = html.escape(str(e))
+        return out
+    used, rows = [], 0
+    for nm, df in sheets.items():
+        cols = [str(c).strip() for c in df.columns]
+        if "Phone" in cols and "Debitor" in cols:
+            used.append(str(nm))
+            s = df.iloc[:, cols.index("Phone")].astype(str).str.strip()
+            rows += int((~s.isin(["", "nan", "None"])).sum())
+    out["rows"] = rows
+    if not used:
+        out["missing"] = ["Phone", "Debitor"]
+        out["warn"].append(
+            "مفيش أي ورقة فيها العمودين Phone و Debitor مع بعض. الأوراق الموجودة "
+            "في الملف: %s." % "، ".join(html.escape(str(x)) for x in sheets))
+    else:
+        out["warn"].append("بيقرأ من الورقة: %s"
+                           % "، ".join(html.escape(u) for u in used))
+    out["ok"] = (not out["missing"]) and rows > 0
+    out["label"] = "الملف سليم · %s رقم (%s)" % (
+        _num(rows), "، ".join(used))
+    return out
+
+
+@st.cache_data(show_spinner=False)
+def check_calls(b, fname):
+    out = {"key": "calls", "file": fname, "spec": CALLS_COLS,
+           "hints": CALLS_HINTS, "rows": 0, "missing": [], "warn": [],
+           "err": "", "ok": False, "label": ""}
+    try:
+        df = read_calls(io.BytesIO(b), fname or "")
+    except Exception as e:
+        out["err"] = ("مش قادر أقرأ الملف — لو CSV احفظيه بترميز UTF-8، أو "
+                      "ارفعيه xlsx.")
+        out["tech"] = html.escape(str(e))
+        return out
+    cols = [str(c) for c in df.columns]
+    out["missing"] = [c for c, req, _ in CALLS_COLS if req and c not in cols]
+    for c, req, _ in CALLS_COLS:
+        if req and c not in cols:
+            near = _near_name(cols, c)
+            if near:
+                out["warn"].append(
+                    'فيه عمود اسمه "%s" قريب من "%s" بس مش مطابق — لازم يتسمى '
+                    'بالظبط "%s".'
+                    % (html.escape(near), html.escape(c), html.escape(c)))
+    out["rows"] = int(len(df))
+    if not out["missing"] and "Call Time" in cols:
+        nbad, ex = _date_bad(df["Call Time"])
+        if nbad:
+            out["err"] = ("عمود Call Time فيه %s صف بقيمة مش تاريخ (مثال: %s) — "
+                          "خليها تاريخ ووقت." % (_num(nbad), html.escape(ex)))
+    if not out["missing"]:
+        for c in ("Talking", "Ringing"):
+            if c in cols:
+                s = df[c].astype(str).str.strip()
+                s = s[~s.isin(["", "nan", "None"])]
+                bad = 0
+                for v in s.tolist():
+                    try:
+                        talk_secs(v)
+                        if len(str(v).split(":")) != 3:
+                            bad += 1
+                    except Exception:
+                        bad += 1
+                if bad:
+                    out["warn"].append(
+                        "عمود %s فيه %s صف مش بصيغة h:mm:ss — الصفوف دي بتتحسب "
+                        "صفر مدة." % (c, _num(bad)))
+    out["ok"] = (not out["missing"]) and (not out["err"]) and out["rows"] > 0
+    out["label"] = "الملف سليم · %s مكالمة" % _num(out["rows"])
+    return out
+
+
+def _tick(chk):
+    """علامة صح خضراء جنب كل ملف بعد ما يعدّي."""
+    if not chk:
+        return
+    if chk["ok"]:
+        st.markdown('<div class="ok">✓ %s</div>' % html.escape(chk["label"]),
+                    unsafe_allow_html=True)
+    else:
+        st.markdown('<div class="bad">✗ الملف فيه مشكلة — التفاصيل تحت</div>',
+                    unsafe_allow_html=True)
+
+
+def _guide_html(spec, hints):
+    """جدول الأعمدة المتوقعة بالترتيب + مثال صف واحد."""
+    cells = "".join(
+        '<div class="vcell"><span class="vcol">%s%s</span>'
+        '<span class="vex">%s</span></div>'
+        % ("★ " if req else "", html.escape(c), html.escape(str(v)))
+        for c, req, v in spec)
+    tip = "".join('<div class="vhint">• %s</div>' % h for h in hints)
+    return ('<div class="vsub">المفروض ترفعه إزاي</div>'
+            '<div class="vgrid">%s</div>'
+            '<div class="vhint">★ = عمود إلزامي، والترتيب من اليمين للشمال. '
+            'القيم اللي تحت اسم كل عمود مثال للشكل بس.</div>%s' % (cells, tip))
+
+
+def validation_html(chk):
+    """صندوق خطأ واضح: اسم الملف + الناقص بالظبط + إرشاد الرفع."""
+    name = html.escape(str(chk["file"]))
+    if chk["err"] and not chk["missing"]:
+        head = "%s: فيه قيم مش مفهومة" % name
+    elif chk["missing"]:
+        head = "%s: ناقص أعمدة مطلوبة" % name
+    else:
+        head = "%s: مفيش صفوف بيانات" % name
+    lines = []
+    if chk["missing"]:
+        lines.append('<div class="vline">الأعمدة الناقصة: <b>%s</b></div>'
+                     % "، ".join(html.escape(m) for m in chk["missing"]))
+    if chk["err"]:
+        lines.append('<div class="vline">%s</div>' % chk["err"])
+    if not chk["missing"] and not chk["err"]:
+        lines.append('<div class="vline">الملف مفتوح لكن مفيهوش أي صف بيانات، '
+                     'فمفيش حاجة تتحسب.</div>')
+    for w in chk["warn"]:
+        lines.append('<div class="vline">%s</div>' % w)
+    tech = ('<div class="vtech">%s</div>' % chk["tech"]) if chk.get("tech") else ""
+    return ('<div class="vbox"><div class="vtitle">✗ %s</div>%s%s%s</div>'
+            % (head, "".join(lines),
+               _guide_html(chk["spec"], chk["hints"]), tech))
+
+
+# ---------- بناء كل البيانات (مُخزّنة مؤقتاً على محتوى الملفات) ----------
+def _act_bytes(act_b, team):
+    """يرجع (الشيت بعد فلترة الفريق, بايتاته)."""
+    act_all = pd.read_excel(io.BytesIO(act_b), dtype=str)
+    if not team or team == ALL_TEAMS:
+        return act_all, act_b
+    act = filter_team(act_all, team)
+    buf = io.BytesIO()
+    act.to_excel(buf, index=False)
+    return act, buf.getvalue()
+
+
+@st.cache_data(show_spinner=False)
+def compute_all(act_b, phones_b, calls_b, calls_name, team=None):
     n2c = build_phone_map(io.BytesIO(phones_b))
     cleaned = clean_calls(read_calls(io.BytesIO(calls_b), calls_name), n2c)
-    act = pd.read_excel(io.BytesIO(act_b), dtype=str)
+    act, act_b_f = _act_bytes(act_b, team)
     enriched, cleaned_p, missing, summary = process(
-        io.BytesIO(act_b), io.BytesIO(phones_b), io.BytesIO(calls_b), calls_name)
+        io.BytesIO(act_b_f), io.BytesIO(phones_b), io.BytesIO(calls_b), calls_name)
     daily, total, info = collector_performance(cleaned, act, n2c)
     pdata = period_table_data(cleaned, act, n2c)
     summ = build_collector_summary(enriched)
@@ -1174,27 +1510,28 @@ def compute_all(act_b, phones_b, calls_b, calls_name):
 
 
 @st.cache_data(show_spinner=False)
-def wb_activity(act_b, phones_b, calls_b, calls_name):
+def wb_activity(act_b, phones_b, calls_b, calls_name, team=None):
+    act, act_b_f = _act_bytes(act_b, team)
     enriched, cleaned, missing, _ = process(
-        io.BytesIO(act_b), io.BytesIO(phones_b), io.BytesIO(calls_b), calls_name)
+        io.BytesIO(act_b_f), io.BytesIO(phones_b), io.BytesIO(calls_b), calls_name)
     return build_output_workbook(enriched, cleaned, missing)
 
 
 @st.cache_data(show_spinner=False)
-def wb_collectors(act_b, phones_b, calls_b, calls_name):
+def wb_collectors(act_b, phones_b, calls_b, calls_name, team=None):
     n2c = build_phone_map(io.BytesIO(phones_b))
     cleaned = clean_calls(read_calls(io.BytesIO(calls_b), calls_name), n2c)
-    act = pd.read_excel(io.BytesIO(act_b), dtype=str)
+    act, _ = _act_bytes(act_b, team)
     daily, total, info = collector_performance(cleaned, act, n2c)
     return build_collectors_workbook(daily, total, info)
 
 
 @st.cache_data(show_spinner=False)
-def wb_periods(act_b, phones_b, calls_b, calls_name, days_key):
+def wb_periods(act_b, phones_b, calls_b, calls_name, days_key, team=None):
     n2c = build_phone_map(io.BytesIO(phones_b))
     cleaned = clean_calls(read_calls(io.BytesIO(calls_b), calls_name), n2c)
-    act = pd.read_excel(io.BytesIO(act_b), dtype=str)
-    enriched, _, _, _ = process(io.BytesIO(act_b), io.BytesIO(phones_b),
+    act, act_b_f = _act_bytes(act_b, team)
+    enriched, _, _, _ = process(io.BytesIO(act_b_f), io.BytesIO(phones_b),
                                 io.BytesIO(calls_b), calls_name)
     days = set(pd.to_datetime(d).date() for d in days_key) if days_key else None
     return build_periods_workbook(cleaned, act, n2c, enriched, days)
@@ -1205,43 +1542,100 @@ def main():
     st.set_page_config(page_title="لوحة متابعة المحصّلين", page_icon="📊",
                        layout="wide")
     st.markdown(DASH_CSS, unsafe_allow_html=True)
-    st.markdown(header_html(), unsafe_allow_html=True)
+    _team_prev = st.session_state.get("team_pick")
+    st.markdown(header_html(None if (not _team_prev or _team_prev == ALL_TEAMS)
+                            else _team_prev), unsafe_allow_html=True)
 
     u1, u2, u3 = st.columns(3, gap="medium")
+    # كل ملف بيتفحص أول ما يترفع: علامة صح خضراء لو سليم، وإلا رسالة واضحة
     with u1:
         act_f = st.file_uploader("1) شيت النشاط (xlsx)", type=["xlsx"], key="f_act")
+        chk_act = check_activity(act_f.getvalue(), act_f.name) if act_f else None
+        _tick(chk_act)
     with u2:
         phones_f = st.file_uploader("2) شيت الأرقام: رقم ← عميل (xlsx)",
                                     type=["xlsx"], key="f_phones")
+        chk_phones = (check_phones(phones_f.getvalue(), phones_f.name)
+                      if phones_f else None)
+        _tick(chk_phones)
     with u3:
         calls_f = st.file_uploader("3) ملف المكالمات (csv أو xlsx)",
                                    type=["csv", "xlsx"], key="f_calls")
+        chk_calls = (check_calls(calls_f.getvalue(), calls_f.name)
+                     if calls_f else None)
+        _tick(chk_calls)
 
     if not (act_f and phones_f and calls_f):
+        st.session_state.pop("team_pick", None)
         st.markdown('<div class="note">اللوحة بتشتغل أوتوماتيك بعد ما تختاري الملفات '
                     'التلاتة. كل الحسابات على جهازك، مفيش أي بيانات بتترفع لأي سيرفر.'
                     '</div>', unsafe_allow_html=True)
         return
 
+    # ---------- بوابة التحقق: مفيش أي حساب قبل ما الملفات التلاتة تعدّي ----------
+    bad = [c for c in (chk_act, chk_phones, chk_calls) if c and not c["ok"]]
+    if bad:
+        st.session_state.pop("team_pick", None)
+        st.markdown('<div class="note">مفيش أي رقم اتحسب: اللوحة مش بتتعرض ناقصة. '
+                    'صلّحي الملفات اللي تحت وارفعيها تاني.</div>',
+                    unsafe_allow_html=True)
+        for c in bad:
+            st.markdown(validation_html(c), unsafe_allow_html=True)
+        return
+
     act_b, phones_b, calls_b = act_f.getvalue(), phones_f.getvalue(), calls_f.getvalue()
     calls_name = calls_f.name or ""
+
+    # ---------- اختيار الـ Team Leader ----------
+    act_all = pd.read_excel(io.BytesIO(act_b), dtype=str)
+    teams, team_blank, team_src = team_options(act_all)
+    team = ALL_TEAMS
+    if teams:
+        tc1, tc2 = st.columns([1.15, 2.85], gap="medium")
+        with tc1:
+            team = st.selectbox("Team Leader (الفريق)", [ALL_TEAMS] + teams,
+                                key="team_pick")
+        with tc2:
+            if team == ALL_TEAMS:
+                st.markdown('<div class="note">%d فريق في الشيت — اختاري فريق '
+                            'لعرض محصّلينه بس.</div>' % len(teams),
+                            unsafe_allow_html=True)
+            else:
+                _n, _txt = team_info(act_all, team)
+                st.markdown('<div class="note">الفريق المختار: %s — كل الأرقام '
+                            'والرسوم تحت للفريق ده بس.</div>' % _txt,
+                            unsafe_allow_html=True)
+        if team_blank:
+            st.markdown('<div class="note">%d صف في شيت النشاط من غير فريق '
+                        '(عمود Team فاضي) — بيظهروا في "كل الفرق" بس.</div>'
+                        % team_blank, unsafe_allow_html=True)
+    else:
+        st.markdown('<div class="note">شيت النشاط مفيهوش عمود Team أو مفيش فيه '
+                    'قيم — اختيار الفريق مش متاح، والأرقام لكل المحصّلين.</div>',
+                    unsafe_allow_html=True)
+
     with st.spinner("جاري تحليل البيانات..."):
-        res = compute_all(act_b, phones_b, calls_b, calls_name)
+        res = compute_all(act_b, phones_b, calls_b, calls_name, team)
     t = res["metrics"]
     pdata = res["pdata"]
 
     st.markdown(kpi_html(t), unsafe_allow_html=True)
 
     # ---------- الصف الأول: الوقت المهدر / المحاولات ----------
-    st.markdown('<div class="sec">الوقت المهدر ومحاولات الاتصال</div>',
+    st.markdown('<div class="sec">معدل إهدار الوقت ومحاولات الاتصال</div>',
                 unsafe_allow_html=True)
     r1c1, r1c2 = st.columns(2, gap="medium")
     with r1c1:
         _chart(ranked_bars(
-            t, "الوقت المهدر لكل محصّل", value_col="wasted_min",
-            label_fn=lambda r: r["wasted_hms"],
-            tips=[("wasted_hms", "الوقت المهدر"), ("waste_str", "معدل الإهدار"),
+            t, "معدل إهدار الوقت لكل محصّل (الأعلى أولاً)",
+            value_col="waste_rate",
+            label_fn=lambda r: "%s · %s" % (r["waste_str"], r["wasted_hms"]),
+            tips=[("waste_str", "معدل الإهدار"),
+                  ("wasted_hms", "الوقت المهدر"),
                   ("work_hms", "ساعات العمل")]))
+        st.markdown('<div class="note">معدل الإهدار = الوقت المهدر ÷ وقت ساعات العمل '
+                    '(من أول افادة لآخر افادة في اليوم، بنفس قاعدة جدول الفترات).</div>',
+                    unsafe_allow_html=True)
     with r1c2:
         _chart(ranked_bars(
             t, "محاولات الاتصال لكل محصّل (تم الرد / لم يتم الرد)",
@@ -1325,22 +1719,14 @@ def main():
                     unsafe_allow_html=True)
 
     # ---------- الصف الخامس: افادات بدون محاولة / معدل الإهدار ----------
-    st.markdown('<div class="sec">افادات بدون محاولة ومعدل إهدار الوقت</div>',
+    st.markdown('<div class="sec">افادات بدون محاولة اتصال</div>',
                 unsafe_allow_html=True)
-    r6c1, r6c2 = st.columns(2, gap="medium")
-    with r6c1:
-        _chart(ranked_bars(
-            t, "افادات بدون محاولة اتصال لكل محصّل",
-            value_col="افادات بدون محاولة اتصال",
-            label_fn=lambda r: _num(r["افادات بدون محاولة اتصال"]),
-            tips=[("افادات بدون محاولة اتصال", "افادات بدون محاولة"),
-                  ("activity_rows", "عدد الافادات")]))
-    with r6c2:
-        _chart(ranked_bars(
-            t, "معدل إهدار الوقت لكل محصّل (الأعلى أولاً)",
-            value_col="waste_rate", label_fn=lambda r: r["waste_str"],
-            tips=[("waste_str", "معدل الإهدار"), ("wasted_hms", "الوقت المهدر"),
-                  ("work_hms", "ساعات العمل")]))
+    _chart(ranked_bars(
+        t, "افادات بدون محاولة اتصال لكل محصّل",
+        value_col="افادات بدون محاولة اتصال",
+        label_fn=lambda r: _num(r["افادات بدون محاولة اتصال"]),
+        tips=[("افادات بدون محاولة اتصال", "افادات بدون محاولة"),
+              ("activity_rows", "عدد الافادات")]))
 
     # ---------- يوم بيوم ----------
     st.markdown('<div class="sec">محاولات الاتصال يوم بيوم (كل المحصّلين)</div>',
@@ -1365,7 +1751,8 @@ def main():
     # ---------- الملفات ----------
     with st.expander("تحميل ملفات الإكسل"):
         st.download_button(
-            "تحميل الشيت المحدّث", wb_activity(act_b, phones_b, calls_b, calls_name),
+            "تحميل الشيت المحدّث",
+            wb_activity(act_b, phones_b, calls_b, calls_name, team),
             "activity_updated_daymatch.xlsx",
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             key="dl_act")
@@ -1379,7 +1766,7 @@ def main():
             tuple(str(d) for d in day_list if str(d) == pick_day)
         st.download_button(
             "تحميل جدول الفترات (Excel)",
-            wb_periods(act_b, phones_b, calls_b, calls_name, sel),
+            wb_periods(act_b, phones_b, calls_b, calls_name, sel, team),
             "periods_table.xlsx",
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             key="dl_periods")
@@ -1388,7 +1775,7 @@ def main():
 
         st.download_button(
             "تحميل ملخص المحصّلين (Excel)",
-            wb_collectors(act_b, phones_b, calls_b, calls_name),
+            wb_collectors(act_b, phones_b, calls_b, calls_name, team),
             "collectors_performance.xlsx",
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             key="dl_coll")
