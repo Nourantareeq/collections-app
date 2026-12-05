@@ -383,7 +383,6 @@ def collector_performance(cleaned, act, num2clients):
         ["call_id", "collector", "date", "answered", "ring", "talk"]].copy()
     inbound = cleaned[cleaned["kind"].isin(["in", "inq"])].copy()
     inbound["call_id"] = inbound.index
-    _in_ct = pd.Series(dtype=int)
     if len(inbound):
         inbound["debtors_l"] = inbound["Debtor(s)"].str.split(",")
         inbound = inbound.explode("debtors_l").rename(columns={"debtors_l": "client"})
@@ -398,7 +397,6 @@ def collector_performance(cleaned, act, num2clients):
                             for r, k in zip(in_calls["Ringing"], in_calls["kind"])]
         in_calls["talk"] = [t if k == "in" else 0
                             for t, k in zip(in_calls["talk"], in_calls["kind"])]
-        _in_ct = in_calls[in_calls["kind"] == "in"].groupby("collector").size()
         in_calls = in_calls.rename(columns={"ans": "answered"})[
             ["call_id", "collector", "date", "answered", "ring", "talk"]]
         in_calls["call_id"] = in_calls["call_id"].astype(str) + "_in"
@@ -478,7 +476,6 @@ def collector_performance(cleaned, act, num2clients):
                                       out_n=("call_id", "size"))
     total["out_ring"] = total["collector"].map(_og["out_ring"]).fillna(0).astype(int)
     total["out_n"] = total["collector"].map(_og["out_n"]).fillna(0).astype(int)
-    total["in_n"] = total["collector"].map(_in_ct).fillna(0).astype(int)
 
     for df in (daily, total):
         for col in ["attempts", "answered", "unanswered", "ring", "talk", "total",
@@ -905,10 +902,6 @@ h2, h3, h4 { color:#0B2E59 !important; font-weight:700 !important; }
 .sec { font-size:1.1rem; font-weight:700; color:#0B2E59; margin:20px 0 8px;
        direction:rtl; text-align:right !important; width:100%;
        border-right:5px solid #2E75B6; padding-right:10px; }
-.stbl-w { overflow-x:auto; direction:rtl; border:1px solid #DEEBF7; border-radius:12px; }
-.stbl { border-collapse:collapse; width:100%; font-size:.85rem; }
-.stbl th { background:#F7FBFF; color:#0B2E59; padding:8px 10px; text-align:center; border-bottom:2px solid #DEEBF7; white-space:nowrap; }
-.stbl td { padding:7px 10px; text-align:center; color:#0B2E59; border-bottom:1px solid #EAF2FB; white-space:nowrap; }
 .note { font-size:.8rem; color:#5B7A99; margin:-4px 0 10px; }
 [data-testid="stFileUploader"] section { background:#F7FBFF; border:1.5px dashed #9DC3E6;
        border-radius:12px; padding:8px; }
@@ -1010,13 +1003,6 @@ def metrics_table(daily, total, pdata, summary):
         (r / n) if n else float("nan")
         for r, n in zip(t["out_ring"], t["out_n"])]
     t["out_ring_hms"] = t["out_ring"].map(lambda v: _fmt_hms(int(v)))
-    t["apc"] = [(a / c) if c else float("nan")
-                for a, c in zip(t["attempts"], t["clients_contacted"])]
-    t["apc_str"] = t["apc"].map(lambda v: "—" if pd.isna(v) else "%.1f" % v)
-    t["adc"] = [(tk / c) if c else float("nan")
-                for tk, c in zip(t["talk"], t["clients_contacted"])]
-    t["adc_str"] = t["adc"].map(_mmss)
-    t["io_total"] = t["out_n"] + t["in_n"]
     t["calls_per_hour"] = [
         (a / (w / 3600.0)) if w > 0 else float("nan")
         for a, w in zip(t["attempts"], t["work_secs"])]
@@ -1063,11 +1049,9 @@ def trend_data(pdata):
 def _finish(chart, title, height=330):
     return (chart
             .properties(height=height,
-                        padding={"top": 12, "left": 6, "right": 6, "bottom": 6},
-                        title=alt.TitleParams(text=title, anchor="middle",
-                                              fontSize=17, fontWeight="bold",
-                                              color=INK, font="Cairo",
-                                              offset=14))
+                        title=alt.TitleParams(text=title, anchor="end",
+                                              fontSize=13.5, color=INK,
+                                              font="Cairo", offset=10))
             .configure(background="#FFFFFF", font="Cairo")
             .configure_view(strokeOpacity=0)
             .configure_axis(labelFont="Cairo", titleFont="Cairo",
@@ -1095,8 +1079,7 @@ def _short_name(n, limit=19):
 
 def ranked_bars(df, title, series=None, value_col=None, label_fn=None,
                 tips=(), name_col="name", height=330, sort_field=None,
-                sort_order="descending", right=1.16, seg_labels=False,
-                target=None, target_label=""):
+                sort_order="descending", right=1.16, seg_labels=False):
     """أعمدة أفقية مرتّبة، واسم المحصّل جوه مساحة الرسم على الشمال
     (من غير محور رأسي، فالأسماء بتبان على أي عرض شاشة)."""
     d = df.copy()
@@ -1110,14 +1093,10 @@ def ranked_bars(df, title, series=None, value_col=None, label_fn=None,
     if not len(d):
         return _empty(title, height)
     vmax = float(d["_tot"].max()) or 1.0
-    dmin, dmax = 0.0, right * vmax
-    if target is not None:
-        dmax = max(dmax, target * 1.35)
+    dmin, dmax = -0.62 * vmax, right * vmax
     sf = sort_field or "_tot"
     y = alt.Y("%s:N" % name_col, title=None,
-              sort=alt.SortField(field=sf, order=sort_order),
-              axis=alt.Axis(ticks=False, domain=False, labelLimit=170,
-                            labelFontSize=11, labelPadding=5, labelColor=INK))
+              sort=alt.SortField(field=sf, order=sort_order), axis=None)
     x = alt.X("_val:Q", title=None, scale=alt.Scale(domain=[dmin, dmax]),
               axis=None)
     tip = [alt.Tooltip("%s:N" % name_col, title="المحصّل")]
@@ -1150,7 +1129,7 @@ def ranked_bars(df, title, series=None, value_col=None, label_fn=None,
                                             range=[s[2] for s in series])),
             tooltip=tip)
         if seg_labels:
-            segtxt = alt.Chart(long[long["_val"] > 0]).mark_text(
+            segtxt = alt.Chart(long).mark_text(
                 align="center", fontSize=10.5, fontWeight="bold").encode(
                 y=y, x=alt.X("_mid:Q"), text=alt.Text("_lab:N"),
                 color=alt.condition(alt.datum._ord == 0, alt.value("#FFFFFF"),
@@ -1159,16 +1138,10 @@ def ranked_bars(df, title, series=None, value_col=None, label_fn=None,
         bars = alt.Chart(d).mark_bar(color=BLUES[2]).encode(
             y=y, x=x, tooltip=tip)
 
-    layers = [bars]
-    if target is not None:
-        _td = pd.DataFrame({"x": [target], "t": [target_label]})
-        layers.append(alt.Chart(_td).mark_rule(
-            color="#C0392B", strokeDash=[6, 4], strokeWidth=2).encode(
-            x=alt.X("x:Q")))
-        layers.append(alt.Chart(_td).mark_text(
-            align="left", dx=5, dy=-4, fontSize=11, color="#C0392B",
-            baseline="top").encode(x=alt.X("x:Q"), y=alt.value(2),
-                                   text=alt.Text("t:N")))
+    names = alt.Chart(d).mark_text(align="left", fontSize=10,
+                                   color=INK).encode(
+        y=y, x=alt.value(2), text=alt.Text("_nm:N"))
+    layers = [bars, names]
     if series and seg_labels:
         layers.append(segtxt)
     if label_fn is not None:
@@ -1197,8 +1170,6 @@ def daily_frame(enriched, cleaned):
 # ---------- الفرق / Team Leader ----------
 TEAM_COL = "Team"
 ALL_TEAMS = "كل الفرق"
-ALL_SECTIONS = "كل الأقسام"
-SECTIONS = ['تغطية العملاء وحالة الرد', 'إهدار الوقت وعدد المحاولات', 'المحاولات يوم بيوم', 'وقت الرنين ووقت المكالمات', 'التغطية اليومية وسرعة الاتصال', 'ملخص الفترة بالأرقام']
 
 
 def team_series(act):
@@ -1698,14 +1669,11 @@ def main():
     teams, team_blank, team_src = team_options(act_all)
     team = ALL_TEAMS
     if teams:
-        tc1, tc2, tc3 = st.columns([1.15, 1.4, 1.45], gap="medium")
+        tc1, tc2 = st.columns([1.15, 2.85], gap="medium")
         with tc1:
             team = st.selectbox("Team Leader (الفريق)", [ALL_TEAMS] + teams,
                                 key="team_pick")
         with tc2:
-            sec_pick = st.selectbox("القسم", [ALL_SECTIONS] + SECTIONS,
-                                    key="sec_pick")
-        with tc3:
             if team == ALL_TEAMS:
                 st.markdown('<div class="note">%d فريق في الشيت — اختاري فريق '
                             'لعرض محصّلينه بس.</div>' % len(teams),
@@ -1720,16 +1688,9 @@ def main():
                         '(عمود Team فاضي) — بيظهروا في "كل الفرق" بس.</div>'
                         % team_blank, unsafe_allow_html=True)
     else:
-        sc1, _sc2 = st.columns([1.4, 2.6], gap="medium")
-        with sc1:
-            sec_pick = st.selectbox("القسم", [ALL_SECTIONS] + SECTIONS,
-                                    key="sec_pick")
         st.markdown('<div class="note">شيت النشاط مفيهوش عمود Team أو مفيش فيه '
                     'قيم — اختيار الفريق مش متاح، والأرقام لكل المحصّلين.</div>',
                     unsafe_allow_html=True)
-
-    def _show(name):
-        return sec_pick == ALL_SECTIONS or sec_pick == name
 
     try:
         with st.spinner("جاري تحليل البيانات..."):
@@ -1744,183 +1705,148 @@ def main():
 
     st.markdown(kpi_html(t), unsafe_allow_html=True)
 
-    if _show('تغطية العملاء وحالة الرد'):
-        # ---------- الجزء الأول: العملاء المتصل بهم والردود ----------
-        st.markdown('<div class="sec">تغطية العملاء وحالة الرد</div>',
-                    unsafe_allow_html=True)
-        n1, n2 = st.columns(2, gap="medium")
-        with n1:
-            _chart(ranked_bars(
-                t, "افادات بدون أي محاولة اتصال لكل محصّل",
-                value_col="افادات بدون محاولة اتصال",
-                label_fn=lambda r: _num(r["افادات بدون محاولة اتصال"]),
-                tips=[("افادات بدون محاولة اتصال", "افادات بدون محاولة"),
-                      ("activity_rows", "عدد الافادات")]))
-        with n2:
-            _chart(ranked_bars(
-                t, "عملاء بدون أي محاولة اتصال لكل محصّل",
-                value_col="clients_no_attempt",
-                label_fn=lambda r: _num(r["clients_no_attempt"]),
-                tips=[("clients_no_attempt", "عملاء بدون محاولة"),
-                      ("clients_in_activity", "عملاء في النشاط")]))
-        r2c1, r2c2 = st.columns(2, gap="medium")
-        # أول عمود في الصفحة RTL بيظهر على اليمين: العملاء المتصل بهم يمين، والمتراكم شمال
-        with r2c1:
-            _chart(ranked_bars(
-                t, "العملاء المتصل بهم لكل محصّل", value_col="clients_contacted",
-                label_fn=lambda r: _num(r["clients_contacted"]),
-                tips=[("clients_contacted", "العملاء المتصل بهم"),
-                      ("clients_in_activity", "عملاء في النشاط")], height=330))
-        with r2c2:
-            _chart(ranked_bars(
-                t, "عملاء تم الرد / لم يتم الرد لكل محصّل",
-                series=[("clients_answered", "عملاء تم الرد", BLUES[1]),
-                        ("clients_not_answered", "عملاء لم يتم الرد", BLUES[3])],
-                tips=[("clients_answered", "تم الرد"),
-                      ("clients_not_answered", "لم يتم الرد"),
-                      ("clients_contacted", "الإجمالي (المتصل بهم)")],
-                seg_labels=True, height=330))
-        r3c1, r3c2 = st.columns(2, gap="medium")
-        with r3c1:
-            _chart(ranked_bars(
-                t, "عملاء تم الرد لكل محصّل", value_col="clients_answered",
-                label_fn=lambda r: _num(r["clients_answered"]),
-                tips=[("clients_ratio", "تم الرد من المتصل بهم"),
-                      ("clients_contacted", "العملاء المتصل بهم")]))
-        with r3c2:
-            _chart(ranked_bars(
-                t, "عملاء لم يتم الرد لكل محصّل", value_col="clients_not_answered",
-                label_fn=lambda r: _num(r["clients_not_answered"]),
-                tips=[("clients_not_answered", "عملاء لم يتم الرد"),
-                      ("clients_contacted", "العملاء المتصل بهم")]))
-    if _show('إهدار الوقت وعدد المحاولات'):
-        # ---------- الصف الأول: الوقت المهدر / المحاولات ----------
-        st.markdown('<div class="sec">إهدار الوقت وعدد المحاولات</div>',
-                    unsafe_allow_html=True)
-        r1c1, r1c2 = st.columns(2, gap="medium")
-        with r1c1:
-            _chart(ranked_bars(
-                t, "معدل إهدار الوقت لكل محصّل (الأعلى أولاً)",
-                value_col="waste_rate",
-                label_fn=lambda r: "%s · %s" % (r["waste_str"], r["wasted_hms"]),
-                tips=[("waste_str", "معدل الإهدار"),
-                      ("wasted_hms", "الوقت المهدر"),
-                      ("work_hms", "ساعات العمل")]))
-            st.markdown('<div class="note">معدل الإهدار = الوقت المهدر ÷ وقت ساعات العمل '
-                        '(من أول افادة لآخر افادة في اليوم).</div>',
-                        unsafe_allow_html=True)
-        with r1c2:
-            _chart(ranked_bars(
-                t, "محاولات الاتصال لكل محصّل (تم الرد / لم يتم الرد)",
-                series=[("answered", "تم الرد", BLUES[1]),
-                        ("unanswered", "لم يتم الرد", BLUES[3])],
-                label_fn=lambda r: "{:,.0f}".format(r["attempts"]),
-                tips=[("answered", "تم الرد"),
-                      ("unanswered", "لم يتم الرد"),
-                      ("attempts", "إجمالي المحاولات"),
-                      ("answer_str", "نسبة الرد")],
-                seg_labels=True))
-        r1c3, r1c4 = st.columns(2, gap="medium")
-        with r1c3:
-            _chart(ranked_bars(
-                t, "المكالمات الصادرة والواردة لكل محصّل",
-                series=[("out_n", "مكالمات صادرة", BLUES[2]),
-                        ("in_n", "مكالمات واردة", BLUES[4])],
-                label_fn=lambda r: _num(r["io_total"]),
-                tips=[("out_n", "صادرة"), ("in_n", "واردة"),
-                      ("io_total", "الإجمالي")],
-                seg_labels=True))
-            st.markdown('<div class="note">الصادرة بدون مكالمات السكربت، والواردة '
-                        'المكالمات اللي العميل اتصل بيها فعلاً.</div>',
-                        unsafe_allow_html=True)
-        with r1c4:
-            _chart(ranked_bars(
-                t, "متوسط عدد محاولات الاتصال لكل عميل",
-                value_col="apc", label_fn=lambda r: r["apc_str"],
-                tips=[("apc_str", "المتوسط"), ("attempts", "عدد المحاولات"),
-                      ("clients_contacted", "العملاء المتصل بهم")]))
-            st.markdown('<div class="note">= إجمالي المحاولات ÷ العملاء المتصل بهم.</div>',
-                        unsafe_allow_html=True)
-    if _show('المحاولات يوم بيوم'):
-        # ---------- يوم بيوم ----------
-        st.markdown('<div class="sec">المحاولات يوم بيوم</div>',
-                    unsafe_allow_html=True)
-        dl = daily_frame(res["enriched"], res["cleaned"])
+    # ---------- الجزء الأول: العملاء المتصل بهم والردود ----------
+    st.markdown('<div class="sec">العملاء المتصل بهم والردود</div>',
+                unsafe_allow_html=True)
+    n1, n2 = st.columns(2, gap="medium")
+    with n1:
         _chart(ranked_bars(
-            dl, "تم الرد / لم يتم الرد لكل يوم", series=[
-                ("answered", "تم الرد", BLUES[1]),
-                ("unanswered", "لم يتم الرد", BLUES[3])],
-            label_fn=lambda r: r["attempts_str"],
-            tips=[("attempts_str", "إجمالي المحاولات"),
-                  ("clients_no_attempt", "عملاء بدون محاولة")],
-            sort_field="name", sort_order="ascending", height=280,
+            t, "افادات بدون أي محاولة اتصال لكل محصّل",
+            value_col="افادات بدون محاولة اتصال",
+            label_fn=lambda r: _num(r["افادات بدون محاولة اتصال"]),
+            tips=[("افادات بدون محاولة اتصال", "افادات بدون محاولة"),
+                  ("activity_rows", "عدد الافادات")]))
+    with n2:
+        _chart(ranked_bars(
+            t, "عملاء بدون أي محاولة اتصال لكل محصّل",
+            value_col="clients_no_attempt",
+            label_fn=lambda r: _num(r["clients_no_attempt"]),
+            tips=[("clients_no_attempt", "عملاء بدون محاولة"),
+                  ("clients_in_activity", "عملاء في النشاط")]))
+    r2c1, r2c2 = st.columns(2, gap="medium")
+    # أول عمود في الصفحة RTL بيظهر على اليمين: العملاء المتصل بهم يمين، والمتراكم شمال
+    with r2c1:
+        _chart(ranked_bars(
+            t, "العملاء المتصل بهم لكل محصّل", value_col="clients_contacted",
+            label_fn=lambda r: _num(r["clients_contacted"]),
+            tips=[("clients_contacted", "العملاء المتصل بهم"),
+                  ("clients_in_activity", "عملاء في النشاط")], height=330))
+    with r2c2:
+        _chart(ranked_bars(
+            t, "عملاء تم الرد / لم يتم الرد لكل محصّل",
+            series=[("clients_answered", "عملاء تم الرد", BLUES[1]),
+                    ("clients_not_answered", "عملاء لم يتم الرد", BLUES[3])],
+            tips=[("clients_answered", "تم الرد"),
+                  ("clients_not_answered", "لم يتم الرد"),
+                  ("clients_contacted", "الإجمالي (المتصل بهم)")],
+            seg_labels=True, height=330))
+    r3c1, r3c2 = st.columns(2, gap="medium")
+    with r3c1:
+        _chart(ranked_bars(
+            t, "عملاء تم الرد لكل محصّل", value_col="clients_answered",
+            label_fn=lambda r: _num(r["clients_answered"]),
+            tips=[("clients_ratio", "تم الرد من المتصل بهم"),
+                  ("clients_contacted", "العملاء المتصل بهم")]))
+    with r3c2:
+        _chart(ranked_bars(
+            t, "عملاء لم يتم الرد لكل محصّل", value_col="clients_not_answered",
+            label_fn=lambda r: _num(r["clients_not_answered"]),
+            tips=[("clients_not_answered", "عملاء لم يتم الرد"),
+                  ("clients_contacted", "العملاء المتصل بهم")]))
+
+    # ---------- الصف الأول: الوقت المهدر / المحاولات ----------
+    st.markdown('<div class="sec">معدل إهدار الوقت ومحاولات الاتصال</div>',
+                unsafe_allow_html=True)
+    r1c1, r1c2 = st.columns(2, gap="medium")
+    with r1c1:
+        _chart(ranked_bars(
+            t, "معدل إهدار الوقت لكل محصّل (الأعلى أولاً)",
+            value_col="waste_rate",
+            label_fn=lambda r: "%s · %s" % (r["waste_str"], r["wasted_hms"]),
+            tips=[("waste_str", "معدل الإهدار"),
+                  ("wasted_hms", "الوقت المهدر"),
+                  ("work_hms", "ساعات العمل")]))
+        st.markdown('<div class="note">معدل الإهدار = الوقت المهدر ÷ وقت ساعات العمل '
+                    '(من أول افادة لآخر افادة في اليوم).</div>',
+                    unsafe_allow_html=True)
+    with r1c2:
+        _chart(ranked_bars(
+            t, "محاولات الاتصال لكل محصّل (تم الرد / لم يتم الرد)",
+            series=[("answered", "تم الرد", BLUES[1]),
+                    ("unanswered", "لم يتم الرد", BLUES[3])],
+            label_fn=lambda r: "{:,.0f}".format(r["attempts"]),
+            tips=[("answered", "تم الرد"),
+                  ("unanswered", "لم يتم الرد"),
+                  ("attempts", "إجمالي المحاولات"),
+                  ("answer_str", "نسبة الرد")],
             seg_labels=True))
-    if _show('وقت الرنين ووقت المكالمات'):
-        # ---------- الصف الثالث: الرنين ووقت المكالمة ----------
-        st.markdown('<div class="sec">وقت الرنين ووقت المكالمات</div>',
+
+    # ---------- الصف الثالث: الرنين ووقت المكالمة ----------
+    st.markdown('<div class="sec">وقت الرنين ووقت المكالمة</div>',
+                unsafe_allow_html=True)
+    r4c1, r4c2 = st.columns(2, gap="medium")
+    with r4c1:
+        _chart(ranked_bars(
+            t, "متوسط وقت الرنين لكل مكالمة صادرة (المُجابة وغير المُجابة)",
+            value_col="avg_ring", label_fn=lambda r: r["avg_ring_str"],
+            tips=[("avg_ring_str", "متوسط الرنين"),
+                  ("out_ring_hms", "إجمالي رنين الصادر"),
+                  ("out_n", "مكالمات صادرة")]))
+        st.markdown('<div class="note">متوسط الرنين = مجموع وقت الرنين لكل المكالمات '
+                    'الصادرة (اللي رد عليها واللي ما رد) ÷ عدد المكالمات الصادرة. '
+                    'مكالمات السكربت والوارد مش محسوبة.</div>',
                     unsafe_allow_html=True)
-        r4c1, r4c2 = st.columns(2, gap="medium")
-        with r4c1:
-            _chart(ranked_bars(
-                t, "متوسط وقت الرنين لكل مكالمة صادرة (المُجابة وغير المُجابة)",
-                value_col="avg_ring", label_fn=lambda r: r["avg_ring_str"],
-                tips=[("avg_ring_str", "متوسط الرنين"),
-                      ("out_ring_hms", "إجمالي رنين الصادر"),
-                      ("out_n", "مكالمات صادرة")]))
-            st.markdown('<div class="note">متوسط الرنين = مجموع وقت الرنين لكل المكالمات '
-                        'الصادرة (اللي رد عليها واللي ما رد) ÷ عدد المكالمات الصادرة. '
-                        'مكالمات السكربت والوارد مش محسوبة.</div>',
-                        unsafe_allow_html=True)
-        with r4c2:
-            _chart(ranked_bars(
-                t, "وقت المكالمات لكل محصّل", value_col="talk",
-                label_fn=lambda r: r["talk_hms"],
-                tips=[("talk_hms", "وقت المكالمة"), ("ring_hms", "وقت الرنين"),
-                      ("total_hms", "الوقت الكلي")]))
-        r4c3, r4c4 = st.columns(2, gap="medium")
-        with r4c3:
-            _chart(ranked_bars(
-                t, "متوسط وقت المكالمة لكل عميل",
-                value_col="adc", label_fn=lambda r: r["adc_str"],
-                tips=[("adc_str", "المتوسط"), ("talk_hms", "وقت المكالمات"),
-                      ("clients_contacted", "العملاء المتصل بهم")]))
-            st.markdown('<div class="note">= إجمالي وقت المكالمات ÷ العملاء المتصل بهم.</div>',
-                        unsafe_allow_html=True)
-    if _show('التغطية اليومية وسرعة الاتصال'):
-        # ---------- الصف الرابع: مؤشرات إضافية ----------
-        st.markdown('<div class="sec">التغطية اليومية وسرعة الاتصال</div>',
+    with r4c2:
+        _chart(ranked_bars(
+            t, "وقت المكالمات لكل محصّل", value_col="talk",
+            label_fn=lambda r: r["talk_hms"],
+            tips=[("talk_hms", "وقت المكالمة"), ("ring_hms", "وقت الرنين"),
+                  ("total_hms", "الوقت الكلي")]))
+
+    # ---------- الصف الرابع: مؤشرات إضافية ----------
+    st.markdown('<div class="sec">نسبة التغطية وسرعة العمل</div>',
+                unsafe_allow_html=True)
+    r5c1, r5c2 = st.columns(2, gap="medium")
+    with r5c1:
+        _chart(ranked_bars(
+            t, "متوسط نسبة التغطية اليومية (المغطى ÷ 150)",
+            value_col="coverage_pct", label_fn=lambda r: r["coverage_str"],
+            tips=[("coverage_str", "نسبة التغطية"),
+                  ("covered_str", "مجموع العملاء المغطّين (مميزين في كل يوم)"),
+                  ("cov_avg_str", "متوسط العملاء المغطّين في اليوم"),
+                  ("period_days", "أيام العمل")]))
+        st.markdown('<div class="note">التغطية = عدد العملاء المميزين (بدون تكرار) '
+                    'اللي المحصّل غطّاهم في اليوم ÷ 150، ثم المتوسط على أيام العمل. '
+                    'مش بالمحاولات.</div>', unsafe_allow_html=True)
+    with r5c2:
+        _chart(ranked_bars(
+            t, "متوسط محاولات الاتصال في ساعة العمل",
+            value_col="calls_per_hour", label_fn=lambda r: r["cph_str"],
+            tips=[("cph_str", "محاولة/ساعة"), ("attempts", "عدد المحاولات"),
+                  ("work_hms", "ساعات العمل")]))
+        st.markdown('<div class="note">ساعات العمل = من أول افادة لآخر افادة في اليوم.</div>',
                     unsafe_allow_html=True)
-        r5c1, r5c2 = st.columns(2, gap="medium")
-        with r5c1:
-            _chart(ranked_bars(
-                t, "متوسط نسبة التغطية اليومية (المغطى ÷ 150)",
-                value_col="coverage_pct", label_fn=lambda r: r["coverage_str"],
-                target=1.0, target_label="الهدف: 150 عميل = 100%",
-                tips=[("coverage_str", "نسبة التغطية"),
-                      ("covered_str", "مجموع العملاء المغطّين (مميزين في كل يوم)"),
-                      ("cov_avg_str", "متوسط العملاء المغطّين في اليوم"),
-                      ("period_days", "أيام العمل")]))
-            st.markdown('<div class="note">التغطية = عدد العملاء المميزين (بدون تكرار) '
-                        'اللي المحصّل غطّاهم في اليوم ÷ 150، ثم المتوسط على أيام العمل. '
-                        'الخط الأحمر هو الهدف (150 عميل = 100%).</div>', unsafe_allow_html=True)
-        with r5c2:
-            _chart(ranked_bars(
-                t, "متوسط محاولات الاتصال في ساعة العمل",
-                value_col="calls_per_hour", label_fn=lambda r: r["cph_str"],
-                tips=[("cph_str", "محاولة/ساعة"), ("attempts", "عدد المحاولات"),
-                      ("work_hms", "ساعات العمل")]))
-            st.markdown('<div class="note">ساعات العمل = من أول افادة لآخر افادة في اليوم.</div>',
-                        unsafe_allow_html=True)
-    if _show('ملخص الفترة بالأرقام'):
-        # ---------- ملخص الفترة ----------
-        st.markdown('<div class="sec">ملخص الفترة بالأرقام</div>',
-                    unsafe_allow_html=True)
-        tt = res["total"].copy()
-        tt["collector"] = tt["collector"].map(short_name)
-        _tbl = tt[TOTAL_COLS].rename(columns=AR_SCREEN)
-        st.markdown('<div class="stbl-w">%s</div>' % _tbl.to_html(
-            index=False, border=0, classes="stbl", na_rep="—", escape=True),
-            unsafe_allow_html=True)
+
+    # ---------- يوم بيوم ----------
+    st.markdown('<div class="sec">محاولات الاتصال يوم بيوم (كل المحصّلين)</div>',
+                unsafe_allow_html=True)
+    dl = daily_frame(res["enriched"], res["cleaned"])
+    _chart(ranked_bars(
+        dl, "تم الرد / لم يتم الرد لكل يوم", series=[
+            ("answered", "تم الرد", BLUES[1]),
+            ("unanswered", "لم يتم الرد", BLUES[3])],
+        label_fn=lambda r: r["attempts_str"],
+        tips=[("attempts_str", "إجمالي المحاولات"),
+              ("clients_no_attempt", "عملاء بدون محاولة")],
+        sort_field="name", sort_order="ascending", height=360))
+
+    # ---------- ملخص الفترة ----------
+    st.markdown('<div class="sec">ملخص الفترة (نفس أرقام الأداة الأساسية)</div>',
+                unsafe_allow_html=True)
+    tt = res["total"].copy()
+    tt["collector"] = tt["collector"].map(short_name)
+    st.dataframe(tt[TOTAL_COLS].rename(columns=AR_SCREEN), hide_index=True, **WIDE)
+
     # ---------- الملفات ----------
     with st.expander("تحميل ملفات الإكسل"):
         st.download_button(
@@ -1930,6 +1856,22 @@ def main():
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             key="dl_act")
 
+        day_list = sorted(pd.to_datetime(res["act"]["Created on"],
+                                         errors="coerce").dropna().dt.date.unique())
+        pick_day = st.selectbox("اليوم (لجدول الفترات)",
+                                ["كل الأيام"] + [str(d) for d in day_list],
+                                key="pick_day")
+        sel = None if pick_day == "كل الأيام" else \
+            tuple(str(d) for d in day_list if str(d) == pick_day)
+        st.download_button(
+            "تحميل جدول الفترات (Excel)",
+            wb_periods(act_b, phones_b, calls_b, calls_name, sel, team),
+            "periods_table.xlsx",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            key="dl_periods")
+        st.caption("المكالمات الناجحة تُترك فارغة. الفترة الأولى قبل 1:00 م "
+                   "والثانية من 1:00 م.")
+
         st.download_button(
             "تحميل ملخص المحصّلين (Excel)",
             wb_collectors(act_b, phones_b, calls_b, calls_name, team),
@@ -1937,6 +1879,13 @@ def main():
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             key="dl_coll")
 
+        info = res["info"]
+        st.markdown("**ملاحظات التغطية**")
+        st.write("- بدون عميل مطابق في ملف الأرقام: {:,}".format(info["out_no_client"]))
+        st.write("- العميل بلا صف نشاط في نفس اليوم: {:,}".format(
+            info["out_client_no_activity_that_day"]))
+        st.write("- عميل-يوم له أكثر من محصّل: {} (يُحسب العميل لكل محصّل كتب عنده افادة)"
+                 .format(info["client_days_multi_collector"]))
         if len(res["missing"]):
             st.markdown("**عملاء في النشاط بدون أرقام في شيت الأرقام**")
             st.dataframe(res["missing"], hide_index=True, **WIDE)
