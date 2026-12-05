@@ -966,7 +966,7 @@ def _num(v):
 
 
 # ---------- جدول مؤشرات المحصّلين (كله مبني على مخرجات نفس الحسابات) ----------
-APP_VER = "v19c"
+APP_VER = "v19d"
 
 
 def ensure_cols(t):
@@ -1980,9 +1980,14 @@ def main():
         tt = res["total"].copy()
         tt["collector"] = tt["collector"].map(short_name)
         _tbl = tt[TOTAL_COLS].rename(columns=AR_SCREEN)
-        st.markdown('<div class="stbl-w">%s</div>' % _tbl.to_html(
-            index=False, border=0, classes="stbl", na_rep="—", escape=True),
-            unsafe_allow_html=True)
+        _cfg = {}
+        for _c in _tbl.columns:
+            try:
+                _cfg[_c] = st.column_config.Column(_c, alignment="center")
+            except TypeError:  # نسخة ستريملت قديمة بدون alignment
+                _cfg = {}
+                break
+        st.dataframe(_tbl, hide_index=True, column_config=_cfg or None, **WIDE)
     # ---------- الملفات ----------
     with st.expander("تحميل ملفات الإكسل"):
         st.download_button(
