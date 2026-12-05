@@ -870,7 +870,7 @@ DASH_CSS = """
 @import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700&display=swap');
 html, body, [class*="css"], .stApp { font-family:'Cairo','Segoe UI',sans-serif; direction:rtl; }
 .stApp { background:#FFFFFF; }
-.block-container { padding-top:1.1rem; padding-bottom:2rem; max-width:1500px; }
+.block-container { padding-top:4.4rem; padding-bottom:2rem; max-width:1500px; }
 header[data-testid="stHeader"] { background:#FFFFFF; }
 h1, h2, h3, h4, h5, p, label { text-align:right; }
 h2, h3, h4 { color:#0B2E59 !important; font-weight:700 !important; }
@@ -918,7 +918,7 @@ h2, h3, h4 { color:#0B2E59 !important; font-weight:700 !important; }
 .vtech { font-size:.68rem; color:#9AA9B8; direction:ltr; text-align:left;
         margin-top:6px; word-break:break-word; }
 @media (max-width: 640px) {
-  .block-container { padding-top:3.6rem !important; }
+  .block-container { padding-top:4.8rem !important; }
   .hdr { gap:12px; }
   .hdr img { height:92px; }
   .hdr-t { font-size:1.32rem; }
