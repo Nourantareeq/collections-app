@@ -885,7 +885,7 @@ DASH_CSS = """
 @import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700&display=swap');
 html, body, [class*="css"], .stApp { font-family:'Cairo','Segoe UI',sans-serif; direction:rtl; }
 .stApp { background:#FFFFFF; }
-[data-testid="stElementToolbar"], [data-testid="stElementToolbarButton"] { display:none !important; }
+[data-testid="stElementToolbarButton"]:has(button[aria-label="Show data"]), [data-testid="stElementToolbar"] button[aria-label="Show data"], [data-testid="stElementToolbar"] button[title="Show data"] { display:none !important; }
 .block-container { padding-top:4.4rem; padding-bottom:2rem; max-width:1500px; }
 header[data-testid="stHeader"] { background:#FFFFFF; }
 h1, h2, h3, h4, h5, p, label { text-align:right; }
@@ -966,7 +966,7 @@ def _num(v):
 
 
 # ---------- جدول مؤشرات المحصّلين (كله مبني على مخرجات نفس الحسابات) ----------
-APP_VER = "v19b"
+APP_VER = "v19c"
 
 
 def ensure_cols(t):
